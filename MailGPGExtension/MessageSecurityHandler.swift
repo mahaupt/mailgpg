@@ -188,7 +188,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             return
         }
 
-        let senderEmail  = message.fromAddress.rawString.lowercased()
+        let senderEmail  = message.fromAddress.bareAddress
         let state = sessionState(for: message)
         let fingerprints = state?.recipientKeys.values.map(\.fingerprint) ?? []
 
@@ -238,11 +238,12 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 // to the sender's own key (so the sent copy stays readable).
                 log.info("encode: fetching secret keys via XPC…")
                 let secretKeys = try await GPGService.shared.listSecretKeys()
-                let usable = secretKeys.filter { !$0.isRevoked && $0.expiresAt.map { $0 > Date() } ?? true }
-                log.info("encode: \(usable.count) usable key(s) of \(secretKeys.count) total")
-
-                let signerKey = usable.first(where: { $0.email.lowercased() == senderEmail })
-                                ?? usable.first
+                let defaultFingerprint = await GPGService.shared.getDefaultSigningKey()
+                let signerKey = KeyInfo.selectSigningKey(
+                    from: secretKeys,
+                    senderEmail: senderEmail,
+                    defaultFingerprint: defaultFingerprint)
+                log.info("encode: \(secretKeys.count) secret key(s), selected=\(signerKey?.keyID ?? "none")")
 
                 // When encrypting, include the sender's key so the sent copy is
                 // decryptable. Without this, Mail's indexer calls decodedMessage on
@@ -269,14 +270,14 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                         log.info("encode: sign+encrypt to \(encryptFingerprints.count) recipient(s)")
                         encodedData = MEEncodedOutgoingMessage(
                             rawData: try await GPGService.shared.signAndEncrypt(
-                                data: body, signerKeyID: signerKey.keyID,
+                                data: body, signerKeyID: signerKey.fingerprint,
                                 recipientFingerprints: encryptFingerprints),
                             isSigned: true, isEncrypted: true)
                         log.info("encode: sign+encrypt succeeded")
                     } else {
                         encodedData = MEEncodedOutgoingMessage(
                             rawData: try await GPGService.shared.sign(
-                                data: body, signerKeyID: signerKey.keyID),
+                                data: body, signerKeyID: signerKey.fingerprint),
                             isSigned: true, isEncrypted: false)
                         log.info("encode: sign succeeded")
                     }
@@ -299,8 +300,11 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 // output also returns instantly without a GPG decrypt).
                 if let uuid = messageUUID {
                     let signer = signerKey.map {
-                        Signer(email: $0.email, keyID: $0.keyID,
-                               fingerprint: $0.fingerprint, trustLevel: $0.trustLevel)
+                        let displayEmail = (!senderEmail.isEmpty && $0.matches(email: senderEmail))
+                            ? senderEmail
+                            : $0.email
+                        return Signer(email: displayEmail, keyID: $0.keyID,
+                                      fingerprint: $0.fingerprint, trustLevel: $0.trustLevel)
                     }
                     let signers = signer.map { [$0] } ?? []
                     let status: SecurityStatus = shouldEncrypt

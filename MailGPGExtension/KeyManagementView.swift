@@ -93,7 +93,7 @@ private struct SecretKeyRow: View {
                     Text(key.name.isEmpty ? key.email : key.name)
                         .font(.callout)
                         .foregroundStyle(.primary)
-                    Text(key.email)
+                    Text(key.allEmails.isEmpty ? key.email : key.allEmails.joined(separator: ", "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack(spacing: 4) {
@@ -135,8 +135,9 @@ private struct PublicKeysTab: View {
         if searchText.isEmpty { return keys }
         let q = searchText.lowercased()
         return keys.filter {
-            $0.email.lowercased().contains(q) ||
-            $0.name.lowercased().contains(q)
+            $0.allEmails.contains { $0.lowercased().contains(q) } ||
+            $0.name.lowercased().contains(q) ||
+            $0.keyID.lowercased().contains(q)
         }
     }
 
@@ -189,7 +190,7 @@ private struct PublicKeyRow: View {
                 Spacer()
                 TrustLevelBadge(level: key.validity)
             }
-            Text(key.email)
+            Text(key.allEmails.isEmpty ? key.email : key.allEmails.joined(separator: ", "))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 4) {

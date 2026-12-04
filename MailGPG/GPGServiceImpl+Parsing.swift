@@ -25,6 +25,54 @@ extension GPGServiceImpl {
         var validity   = ""   // field[1]: calculated key validity — used only for isRevoked
         var ownertrust = ""   // field[8]: explicitly-set owner trust — source of TrustLevel
         var expiry     = ""
+        var activeUIDs: [(name: String, email: String)] = []
+        var allUIDs: [(name: String, email: String)] = []
+
+        func flushKey() {
+            guard inKey, !fingerprint.isEmpty, !allUIDs.isEmpty else { return }
+
+            let chosenUIDs = activeUIDs.isEmpty ? allUIDs : activeUIDs
+            let primaryName = chosenUIDs.first(where: { !$0.name.isEmpty })?.name ?? chosenUIDs[0].name
+
+            var uniqueEmails: [String] = []
+            var seenEmails: Set<String> = []
+            for entry in chosenUIDs where !entry.email.isEmpty {
+                let lower = entry.email.lowercased()
+                if seenEmails.insert(lower).inserted {
+                    uniqueEmails.append(entry.email)
+                }
+            }
+            let primaryEmail = uniqueEmails.first ?? ""
+
+            let fp  = fingerprint
+            let kid = fp.count >= 8 ? String(fp.suffix(8)) : keyID
+            // GPG timestamps are Unix epoch strings; empty string means "no expiry".
+            let expiryDate: Date? = Double(expiry).map { Date(timeIntervalSince1970: $0) }
+            // GPG ownertrust field uses 'n' (not trusted) which has no direct rawValue
+            // in TrustLevel — map it to .none explicitly.
+            let trust: TrustLevel = ownertrust == "n" ? .none
+                                  : TrustLevel(rawValue: ownertrust) ?? .unknown
+            let validityLevel: TrustLevel = validity == "n" ? .none
+                                          : TrustLevel(rawValue: validity) ?? .unknown
+
+            results.append(KeyInfo(
+                fingerprint: fp,
+                keyID:       kid,
+                email:       primaryEmail,
+                emails:      uniqueEmails,
+                name:        primaryName,
+                trustLevel:  trust,
+                validity:    validityLevel,
+                hasSecretKey: wantSecretKeys,
+                expiresAt:   expiryDate,
+                isRevoked:   validity == "r"
+            ))
+
+            inKey = false
+            fingerprint = ""
+            activeUIDs = []
+            allUIDs = []
+        }
 
         for raw in output.components(separatedBy: "\n") {
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
@@ -35,14 +83,20 @@ extension GPGServiceImpl {
             case "sec"  where wantSecretKeys,   // secret key available locally
                  "sec#" where wantSecretKeys,    // stub only — key lives on smartcard/YubiKey
                  "pub"  where !wantSecretKeys:
+                flushKey()
                 inKey       = true
                 keyID       = f.count > 4 ? f[4] : ""
                 validity    = f.count > 1 ? f[1] : ""
                 ownertrust  = f.count > 8 ? f[8] : ""
                 expiry      = f.count > 6 ? f[6] : ""
                 fingerprint = ""
+                activeUIDs  = []
+                allUIDs     = []
 
-            case "pub" where wantSecretKeys:
+            case "pub" where wantSecretKeys,
+                 "sec" where !wantSecretKeys,
+                 "sec#" where !wantSecretKeys:
+                flushKey()
                 // A bare `pub` record inside --list-secret-keys output means
                 // we've moved past the secret key block — stop collecting.
                 inKey = false
@@ -51,34 +105,18 @@ extension GPGServiceImpl {
                 fingerprint = f.count > 9 ? f[9] : ""
 
             case "uid" where inKey && !fingerprint.isEmpty:
+                let uidValidity = f.count > 1 ? f[1] : ""
                 let uid = f.count > 9 ? f[9] : ""
-                let (name, email) = parseUID(uid)
-                let fp  = fingerprint
-                let kid = fp.count >= 8 ? String(fp.suffix(8)) : keyID
-                // GPG timestamps are Unix epoch strings; empty string means "no expiry".
-                let expiryDate: Date? = Double(expiry).map { Date(timeIntervalSince1970: $0) }
-                // GPG ownertrust field uses 'n' (not trusted) which has no direct rawValue
-                // in TrustLevel — map it to .none explicitly.
-                let trust: TrustLevel = ownertrust == "n" ? .none
-                                      : TrustLevel(rawValue: ownertrust) ?? .unknown
-                let validityLevel: TrustLevel = validity == "n" ? .none
-                                              : TrustLevel(rawValue: validity) ?? .unknown
-                results.append(KeyInfo(
-                    fingerprint: fp,
-                    keyID:       kid,
-                    email:       email,
-                    name:        name,
-                    trustLevel:  trust,
-                    validity:    validityLevel,
-                    hasSecretKey: wantSecretKeys,
-                    expiresAt:   expiryDate,
-                    isRevoked:   validity == "r"
-                ))
-                inKey = false  // take only the first uid per primary key
+                let parsed = parseUID(uid)
+                allUIDs.append(parsed)
+                if uidValidity != "r" && uidValidity != "e" {
+                    activeUIDs.append(parsed)
+                }
 
             default: break
             }
         }
+        flushKey()
         return results
     }
 

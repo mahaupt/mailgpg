@@ -147,8 +147,8 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(keys[0].validity, .none)
     }
 
-    func testParseColonOutput_firstUIDOnly() {
-        // Multiple UIDs per key — only the first should be returned
+    func testParseColonOutput_multipleUIDs() {
+        // Multiple UIDs per key — primary email plus all secondary active emails should be preserved
         let output = """
             pub:f:4096:1:AABBCCDD11223344:1600000000:::u:
             fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
@@ -158,6 +158,228 @@ final class ParsingTests: XCTestCase {
         let keys = svc.parseColonOutput(output, wantSecretKeys: false)
         XCTAssertEqual(keys.count, 1)
         XCTAssertEqual(keys[0].email, "primary@example.com")
+        XCTAssertEqual(keys[0].emails, ["primary@example.com", "secondary@example.com"])
+        XCTAssertTrue(keys[0].matches(email: "SECONDARY@EXAMPLE.COM"))
+    }
+
+    func testParseColonOutput_skipsRevokedAndDuplicateUIDs() {
+        let output = """
+            sec:u:4096:1:AABBCCDD11223344:1600000000:::u:
+            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+            uid:r::::1600000000::H1::Alice Revoked <old@example.com>:::::::::0:
+            uid:u::::1600000001::H2::Alice <primary@example.com>:::::::::0:
+            uid:u::::1600000002::H3::Alice Alt <Secondary@example.com>:::::::::0:
+            uid:u::::1600000003::H4::Alice Dup <secondary@example.com>:::::::::0:
+            """
+        let keys = svc.parseColonOutput(output, wantSecretKeys: true)
+        XCTAssertEqual(keys.count, 1)
+        XCTAssertEqual(keys[0].email, "primary@example.com")
+        XCTAssertEqual(keys[0].emails, ["primary@example.com", "Secondary@example.com"])
+        XCTAssertFalse(keys[0].matches(email: "old@example.com"))
+    }
+
+    func testParseColonOutput_multipleKeysWithMultipleUIDs() {
+        let output = """
+            sec#:u:3072:1:1111111122222222:1620000000:::u:
+            fpr:::::::::1111111111111111111111111111111122222222:
+            uid:u::::1620000001::H1::Old Key <user@gmail.com>:::::::::0:
+            uid:u::::1620000002::H2::Old Key <user@example.cn>:::::::::0:
+            ssb#:u:3072:1:3333333344444444:1620000000::::::e:
+            sec#:u:4096:1:AAAABBBBCCCCDDDD:1796000000:::u:
+            fpr:::::::::AAAABBBBCCCCDDDD111122223333AAAABBBBCCCCDDDD:
+            uid:u::::1796000001::H3::New Key <user@example.cn>:::::::::0:
+            uid:u::::1796000002::H4::New Key <user@gmail.com>:::::::::0:
+            """
+        let keys = svc.parseColonOutput(output, wantSecretKeys: true)
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(keys[0].emails, ["user@gmail.com", "user@example.cn"])
+        XCTAssertEqual(keys[1].emails, ["user@example.cn", "user@gmail.com"])
+        XCTAssertTrue(keys[1].matches(email: "user@gmail.com"))
+    }
+
+    func testKeyInfo_decodesLegacyJSONWithoutEmailsField() throws {
+        let legacyJSON = """
+            {
+              "fingerprint": "AABBCCDD112233441122334411223344AABBCCDD",
+              "keyID": "AABBCCDD",
+              "email": "alice@example.com",
+              "name": "Alice",
+              "trustLevel": "u",
+              "validity": "u",
+              "hasSecretKey": true,
+              "isRevoked": false
+            }
+            """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(KeyInfo.self, from: legacyJSON)
+        XCTAssertEqual(decoded.email, "alice@example.com")
+        XCTAssertEqual(decoded.emails, ["alice@example.com"])
+        XCTAssertTrue(decoded.matches(email: "alice@example.com"))
+    }
+
+    func testSelectSigningKey_prefersDefaultKeyWhenMultipleKeysShareEmail() {
+        let oldKey = KeyInfo(
+            fingerprint: "1111111111111111111111111111111122222222",
+            keyID: "22222222",
+            email: "user@gmail.com",
+            emails: ["user@gmail.com", "user@example.cn"],
+            name: "Old Key",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+        let newKey = KeyInfo(
+            fingerprint: "AAAABBBBCCCCDDDD111122223333AAAABBBBCCCC",
+            keyID: "AAAABBBB",
+            email: "user@example.cn",
+            emails: ["user@example.cn", "user@gmail.com"],
+            name: "New Key",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+
+        let selectedForGmail = KeyInfo.selectSigningKey(
+            from: [oldKey, newKey],
+            senderEmail: "user@gmail.com",
+            defaultFingerprint: newKey.fingerprint)
+        XCTAssertEqual(selectedForGmail?.fingerprint, newKey.fingerprint)
+
+        let selectedForDomain = KeyInfo.selectSigningKey(
+            from: [oldKey, newKey],
+            senderEmail: "user@example.cn",
+            defaultFingerprint: newKey.fingerprint)
+        XCTAssertEqual(selectedForDomain?.fingerprint, newKey.fingerprint)
+    }
+
+    func testSelectSigningKey_matchesSecondaryUIDWithoutDefault() {
+        let keyA = KeyInfo(
+            fingerprint: "1111111111111111111111111111111111111111",
+            keyID: "11111111",
+            email: "other@example.com",
+            name: "Other",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+        let keyB = KeyInfo(
+            fingerprint: "2222222222222222222222222222222222222222",
+            keyID: "22222222",
+            email: "primary@example.cn",
+            emails: ["primary@example.cn", "alias@gmail.com"],
+            name: "Multi",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+
+        let selected = KeyInfo.selectSigningKey(
+            from: [keyA, keyB],
+            senderEmail: "alias@gmail.com",
+            defaultFingerprint: nil)
+        XCTAssertEqual(selected?.fingerprint, keyB.fingerprint)
+    }
+
+    func testSelectSigningKey_prefersSenderMatchOverNonMatchingDefault() {
+        let workKey = KeyInfo(
+            fingerprint: "1111111111111111111111111111111111111111",
+            keyID: "11111111",
+            email: "work@company.com",
+            name: "Work",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+        let personalKey = KeyInfo(
+            fingerprint: "2222222222222222222222222222222222222222",
+            keyID: "22222222",
+            email: "personal@gmail.com",
+            name: "Personal",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+
+        let selected = KeyInfo.selectSigningKey(
+            from: [personalKey, workKey],
+            senderEmail: "work@company.com",
+            defaultFingerprint: personalKey.fingerprint)
+        XCTAssertEqual(selected?.fingerprint, workKey.fingerprint)
+    }
+
+    func testSelectSigningKey_fallsBackToDefaultWhenNoEmailMatches() {
+        let keyA = KeyInfo(
+            fingerprint: "1111111111111111111111111111111111111111",
+            keyID: "11111111",
+            email: "a@example.com",
+            name: "A",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+        let keyB = KeyInfo(
+            fingerprint: "2222222222222222222222222222222222222222",
+            keyID: "22222222",
+            email: "b@example.com",
+            name: "B",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: false)
+
+        let selected = KeyInfo.selectSigningKey(
+            from: [keyA, keyB],
+            senderEmail: "unmatched@example.org",
+            defaultFingerprint: keyB.fingerprint)
+        XCTAssertEqual(selected?.fingerprint, keyB.fingerprint)
+    }
+
+    func testSelectSigningKey_skipsRevokedAndExpiredDefault() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let revokedDefault = KeyInfo(
+            fingerprint: "1111111111111111111111111111111111111111",
+            keyID: "11111111",
+            email: "user@example.com",
+            name: "Revoked",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: nil,
+            isRevoked: true)
+        let expiredKey = KeyInfo(
+            fingerprint: "2222222222222222222222222222222222222222",
+            keyID: "22222222",
+            email: "user@example.com",
+            name: "Expired",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: Date(timeIntervalSince1970: 1_700_000_000),
+            isRevoked: false)
+        let validKey = KeyInfo(
+            fingerprint: "3333333333333333333333333333333333333333",
+            keyID: "33333333",
+            email: "user@example.com",
+            name: "Valid",
+            trustLevel: .ultimate,
+            validity: .ultimate,
+            hasSecretKey: true,
+            expiresAt: Date(timeIntervalSince1970: 1_900_000_000),
+            isRevoked: false)
+
+        let selected = KeyInfo.selectSigningKey(
+            from: [revokedDefault, expiredKey, validKey],
+            senderEmail: "user@example.com",
+            defaultFingerprint: revokedDefault.fingerprint,
+            now: now)
+        XCTAssertEqual(selected?.fingerprint, validKey.fingerprint)
     }
 
     func testParseColonOutput_ignoresSecKeyRecords_whenWantingPublic() {

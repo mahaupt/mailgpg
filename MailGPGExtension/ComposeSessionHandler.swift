@@ -60,7 +60,7 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
                 localKeysByEmail = Dictionary(
                     try await GPGService.shared.listPublicKeys()
                         .filter { !$0.isRevoked && ($0.expiresAt.map { $0 > Date() } ?? true) }
-                        .map { ($0.email.lowercased(), $0) },
+                        .flatMap { key in key.allEmails.map { ($0.lowercased(), key) } },
                     uniquingKeysWith: { first, _ in first }
                 )
             } catch {

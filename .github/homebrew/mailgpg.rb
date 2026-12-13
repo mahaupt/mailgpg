@@ -20,9 +20,14 @@ cask "mailgpg" do
 
   app "MailGPG.app"
 
-  postflight_steps do
-    mkdir_p "Library/LaunchAgents", base: :home
-    write_file "Library/LaunchAgents/com.mahaupt.mailgpg.plist", <<~XML, base: :home
+  postflight do
+    plist_dir = "#{Dir.home}/Library/LaunchAgents"
+    plist_path = "#{plist_dir}/com.mahaupt.mailgpg.plist"
+
+    FileUtils.mkdir_p(plist_dir)
+
+    executable = "#{appdir}/MailGPG.app/Contents/MacOS/MailGPG"
+    plist_content = <<~XML
       <?xml version="1.0" encoding="UTF-8"?>
       <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
       <plist version="1.0">
@@ -33,7 +38,7 @@ cask "mailgpg" do
         <string>com.mahaupt.MailGPG</string>
         <key>ProgramArguments</key>
         <array>
-          <string>{{appdir}}/MailGPG.app/Contents/MacOS/MailGPG</string>
+          <string>#{executable}</string>
         </array>
         <key>KeepAlive</key>
         <true/>
@@ -46,48 +51,20 @@ cask "mailgpg" do
       </plist>
     XML
 
-    # Homebrew's sandbox replaces HOME. Resolve the real home and UID for launchctl.
-    run "/bin/sh",
-      args: [
-        "-c",
-        <<~SH,
-          home=$(/usr/bin/id -P | /usr/bin/cut -d: -f9)
-          uid=$(/usr/bin/id -u)
-          if [ -z "$home" ] || [ -z "$uid" ]; then
-            exit 1
-          fi
-          /bin/launchctl bootout \
-            "gui/$uid" \
-            "$home/Library/LaunchAgents/com.mahaupt.mailgpg.plist" \
-            >/dev/null 2>&1 || true
-          /bin/launchctl bootstrap \
-            "gui/$uid" \
-            "$home/Library/LaunchAgents/com.mahaupt.mailgpg.plist"
-        SH
-      ],
+    File.write(plist_path, plist_content)
+    system_command "/bin/launchctl",
+      args: ["bootstrap", "gui/#{Process.uid}", plist_path],
       print_stderr: false
   end
 
-  uninstall_postflight_steps do
-    if_path_exists "Library/LaunchAgents/com.mahaupt.mailgpg.plist", base: :home do
-      # Homebrew's sandbox replaces HOME. Resolve the real home and UID for launchctl.
-      run "/bin/sh",
-        args: [
-          "-c",
-          <<~SH,
-            home=$(/usr/bin/id -P | /usr/bin/cut -d: -f9)
-            uid=$(/usr/bin/id -u)
-            if [ -z "$home" ] || [ -z "$uid" ]; then
-              exit 1
-            fi
-            /bin/launchctl bootout \
-              "gui/$uid" \
-              "$home/Library/LaunchAgents/com.mahaupt.mailgpg.plist"
-          SH
-        ],
-        must_succeed: false,
+  uninstall_postflight do
+    plist_path = "#{Dir.home}/Library/LaunchAgents/com.mahaupt.mailgpg.plist"
+
+    if File.exist?(plist_path)
+      system_command "/bin/launchctl",
+        args: ["bootout", "gui/#{Process.uid}", plist_path],
         print_stderr: false
-      remove "Library/LaunchAgents/com.mahaupt.mailgpg.plist", base: :home
+      FileUtils.rm_f(plist_path)
     end
   end
 

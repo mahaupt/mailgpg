@@ -56,6 +56,10 @@ cask "mailgpg" do
           if [ -z "$home" ] || [ -z "$uid" ]; then
             exit 1
           fi
+          /bin/launchctl bootout \
+            "gui/$uid" \
+            "$home/Library/LaunchAgents/com.mahaupt.mailgpg.plist" \
+            >/dev/null 2>&1 || true
           /bin/launchctl bootstrap \
             "gui/$uid" \
             "$home/Library/LaunchAgents/com.mahaupt.mailgpg.plist"

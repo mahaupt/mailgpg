@@ -35,7 +35,18 @@ struct KeyDetailView: View {
 
             Section("Identity") {
                 LabeledContent("Name", value: key.name.isEmpty ? "—" : key.name)
-                LabeledContent("Email", value: key.email.isEmpty ? "—" : key.email)
+                if key.allEmails.count > 1 {
+                    LabeledContent("Emails") {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            ForEach(key.allEmails, id: \.self) { addr in
+                                Text(addr)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                } else {
+                    LabeledContent("Email", value: key.email.isEmpty ? "—" : key.email)
+                }
                 LabeledContent("Key ID", value: key.keyID)
                 LabeledContent("Fingerprint") {
                     Text(formattedFingerprint(key.fingerprint))

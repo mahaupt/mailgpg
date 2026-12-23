@@ -11,87 +11,65 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     static let shared = MessageSecurityHandler()
 
-    /// Unified cache keyed by message UUID (`X-Universally-Unique-Identifier`).
-    /// Mail calls encode() up to 3 times for the same logical message (send,
-    /// auto-save, Sent copy) with slightly different rawData each time. It also
-    /// calls decodedMessage() on the encrypted output for indexing. Both paths
-    /// share this UUID-based cache so only the FIRST encode hits GPG — all
-    /// subsequent encode and decode calls return instantly.
-    var uuidCache: [String: UUIDCacheEntry] = [:]
-    /// Serializes access to uuidCache. Mail calls decodedMessage() from multiple
+    /// Encoding is keyed by Mail's UUID and effective inputs; decoding is keyed
+    /// by exact message content so attacker-controlled headers cannot alias it.
+    private var encodeCache: [String: MEMessageEncodingResult] = [:]
+    private var decodeCache: [String: MEDecodedMessage] = [:]
+    private var notOursCache: Set<String> = []
+    /// Serializes access to all caches. Mail calls decodedMessage() from multiple
     /// threads concurrently — without a lock they all miss the cache and start
     /// parallel GPG decrypts of the same 17 MB message.
     private let cacheLock = NSLock()
 
-    struct UUIDCacheEntry {
-        let encodeResult: MEMessageEncodingResult?
-        let encodeCacheKey: String?
-        let decodedMessage: MEDecodedMessage?
-        let isNotMailGPGContent: Bool
+    private nonisolated static func contentKey(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private nonisolated static let inlinePGPMessageMarker = Data("-----BEGIN PGP MESSAGE-----".utf8)
     private nonisolated static let inlinePGPSignedMarker = Data("-----BEGIN PGP SIGNED MESSAGE-----".utf8)
 
-    private func cachedEncodeResult(for uuid: String?, matching cacheKey: String) -> MEMessageEncodingResult? {
-        guard let uuid else { return nil }
-        cacheLock.lock()
-        let entry = uuidCache[uuid]
-        cacheLock.unlock()
-        guard entry?.encodeCacheKey == cacheKey else { return nil }
-        return entry?.encodeResult
-    }
-
-    private func cachedDecodedMessage(for key: String?) -> MEDecodedMessage? {
+    private func cachedEncodeResult(for key: String?) -> MEMessageEncodingResult? {
         guard let key else { return nil }
         cacheLock.lock()
-        let cached = uuidCache[key]?.decodedMessage
-        cacheLock.unlock()
-        return cached
+        defer { cacheLock.unlock() }
+        return encodeCache[key]
     }
 
-    private func isCachedNotMailGPGContent(for key: String?) -> Bool {
-        guard let key else { return false }
+    private func storeEncodeResult(_ result: MEMessageEncodingResult, for key: String) {
         cacheLock.lock()
-        let cached = uuidCache[key]?.isNotMailGPGContent ?? false
-        cacheLock.unlock()
-        return cached
-    }
-
-    private func storeCacheEntry(_ entry: UUIDCacheEntry, for key: String) {
-        cacheLock.lock()
-        uuidCache[key] = entry
+        encodeCache[key] = result
         cacheLock.unlock()
     }
 
-    private func storeDecodedMessageIfNeeded(_ decoded: MEDecodedMessage, for key: String) {
+    private func cachedDecodedMessage(for key: String) -> MEDecodedMessage? {
         cacheLock.lock()
-        if uuidCache[key] == nil {
-            uuidCache[key] = UUIDCacheEntry(
-                encodeResult: nil,
-                encodeCacheKey: nil,
-                decodedMessage: decoded,
-                isNotMailGPGContent: false)
-        }
+        defer { cacheLock.unlock() }
+        return decodeCache[key]
+    }
+
+    private func storeDecodedMessage(_ decoded: MEDecodedMessage, for key: String) {
+        cacheLock.lock()
+        decodeCache[key] = decoded
         cacheLock.unlock()
     }
 
-    private func storeNotMailGPGContent(for key: String?) {
-        guard let key else { return }
+    private func isCachedNotMailGPGContent(for key: String) -> Bool {
         cacheLock.lock()
-        if uuidCache[key] == nil {
-            uuidCache[key] = UUIDCacheEntry(
-                encodeResult: nil,
-                encodeCacheKey: nil,
-                decodedMessage: nil,
-                isNotMailGPGContent: true)
-        }
+        defer { cacheLock.unlock() }
+        return notOursCache.contains(key)
+    }
+
+    private func storeNotMailGPGContent(for key: String) {
+        cacheLock.lock()
+        notOursCache.insert(key)
         cacheLock.unlock()
     }
 
     func clearUUIDCache() {
         cacheLock.lock()
-        uuidCache.removeAll()
+        encodeCache.removeAll()
+        decodeCache.removeAll()
+        notOursCache.removeAll()
         cacheLock.unlock()
     }
 
@@ -100,6 +78,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     }
 
     private nonisolated static func encodeCacheKey(
+        messageUUID: String,
         messageData: Data,
         shouldSign: Bool,
         shouldEncrypt: Bool,
@@ -111,7 +90,16 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             .joined()
         let signer = signerFingerprint?.uppercased() ?? ""
         let recipients = recipientFingerprints.map { $0.uppercased() }.sorted()
-        return "\(contentHash)|\(shouldSign)|\(shouldEncrypt)|\(signer)|\(recipients.joined(separator: ","))"
+        let components = [
+            messageUUID,
+            contentHash,
+            String(shouldSign),
+            String(shouldEncrypt),
+            signer,
+            recipients.map { "\($0.utf8.count):\($0)" }.joined()
+        ]
+        let keyMaterial = Data(components.map { "\($0.utf8.count):\($0)" }.joined().utf8)
+        return SHA256.hash(data: keyMaterial).map { String(format: "%02x", $0) }.joined()
     }
 
 
@@ -277,13 +265,16 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     return
                 }
 
-                let encodeCacheKey = Self.encodeCacheKey(
-                    messageData: body,
-                    shouldSign: shouldSign,
-                    shouldEncrypt: shouldEncrypt,
-                    signerFingerprint: signerKey?.fingerprint,
-                    recipientFingerprints: encryptFingerprints)
-                if let cached = self.cachedEncodeResult(for: messageUUID, matching: encodeCacheKey) {
+                let encodeCacheKey = messageUUID.map {
+                    Self.encodeCacheKey(
+                        messageUUID: $0,
+                        messageData: body,
+                        shouldSign: shouldSign,
+                        shouldEncrypt: shouldEncrypt,
+                        signerFingerprint: signerKey?.fingerprint,
+                        recipientFingerprints: encryptFingerprints)
+                }
+                if let cached = self.cachedEncodeResult(for: encodeCacheKey) {
                     log.info("encode: matching cache hit (\(body.count) bytes)")
                     completionHandler(cached)
                     return
@@ -328,32 +319,22 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
                 let encodeResult = MEMessageEncodingResult(encodedMessage: encodedData, signingError: nil, encryptionError: nil)
 
-                // Store in UUID cache: both the encode result (so subsequent
-                // encode calls for the same message return instantly) and a
-                // pre-built decoded message (so decodedMessage() on the encrypted
-                // output also returns instantly without a GPG decrypt).
-                if let uuid = messageUUID {
-                    let signer = signerKey.map {
-                        let displayEmail = (!senderEmail.isEmpty && $0.matches(email: senderEmail))
-                            ? senderEmail
-                            : $0.email
-                        return Signer(email: displayEmail, keyID: $0.keyID,
-                                      fingerprint: $0.fingerprint, trustLevel: $0.trustLevel)
-                    }
-                    let signers = signer.map { [$0] } ?? []
-                    let status: SecurityStatus = shouldEncrypt
-                        ? .encrypted(signers: signers)
-                        : .signed(signers: signers)
-                    let decoded = Self.makeDecodedMessage(data: body, status: status,
-                                                          wasEncrypted: shouldEncrypt)
-                    self.storeCacheEntry(
-                        UUIDCacheEntry(
-                            encodeResult: encodeResult,
-                            encodeCacheKey: encodeCacheKey,
-                            decodedMessage: decoded,
-                            isNotMailGPGContent: false),
-                        for: uuid)
-                    log.info("encode: cached under UUID")
+                // Keep encode retries keyed by UUID, but bind decoded results to
+                // the encoded bytes rather than sender-controlled message headers.
+                if let encodeCacheKey {
+                    self.storeEncodeResult(encodeResult, for: encodeCacheKey)
+                }
+                let signer = signerKey.map {
+                    Signer(email: $0.email, keyID: $0.keyID,
+                           fingerprint: $0.fingerprint, trustLevel: $0.trustLevel)
+                }
+                let signers = signer.map { [$0] } ?? []
+                let status: SecurityStatus = shouldEncrypt
+                    ? .encrypted(signers: signers)
+                    : .signed(signers: signers)
+                if let decoded = Self.makeDecodedMessage(data: body, status: status,
+                                                         wasEncrypted: shouldEncrypt) {
+                    self.storeDecodedMessage(decoded, for: Self.contentKey(encodedData.rawData))
                 }
 
                 log.info("encode: calling completionHandler with \(encodedData.rawData.count) bytes")
@@ -411,6 +392,58 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         return nil
     }
 
+    private nonisolated static func senderEmail(in data: Data) -> String? {
+        guard data.range(of: Data("\r\n\r\n".utf8)) != nil
+                || data.range(of: Data("\n\n".utf8)) != nil else { return nil }
+        let headerData = Data(headerBlock(in: data))
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        var fromValues: [String] = []
+        var currentValue: String?
+        for rawLine in headerText.components(separatedBy: "\n") {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+            if line.first == " " || line.first == "\t" {
+                if currentValue != nil {
+                    currentValue = currentValue.map {
+                        $0 + " " + line.trimmingCharacters(in: .whitespaces)
+                    }
+                }
+                continue
+            }
+            if let currentValue { fromValues.append(currentValue) }
+            currentValue = nil
+            if line.lowercased().hasPrefix("from:") {
+                currentValue = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        if let currentValue { fromValues.append(currentValue) }
+        guard fromValues.count == 1 else { return nil }
+
+        let decoded = decodeMIMEWords(fromValues[0])
+        let addressCandidate: String
+        if let start = decoded.firstIndex(of: "<"),
+           let end = decoded[start...].firstIndex(of: ">"),
+           start < end {
+            addressCandidate = String(decoded[decoded.index(after: start)..<end])
+        } else {
+            addressCandidate = decoded.trimmingCharacters(in: .whitespaces)
+        }
+        let pattern = #"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)*"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let allMatches = regex.matches(in: decoded, range: NSRange(decoded.startIndex..., in: decoded))
+        guard allMatches.count == 1, let fullRange = Range(allMatches[0].range, in: decoded) else {
+            return nil
+        }
+        let address = String(decoded[fullRange])
+        let range = NSRange(addressCandidate.startIndex..., in: addressCandidate)
+        let matches = regex.matches(in: addressCandidate, range: range)
+        guard matches.count == 1,
+              matches[0].range == range,
+              address.caseInsensitiveCompare(addressCandidate) == .orderedSame else { return nil }
+        return address.lowercased()
+    }
+
     /// Decode RFC 2047 encoded words (e.g. `=?UTF-8?Q?verschl=C3=BCsselter?=`) in a header value.
     private nonisolated static func decodeMIMEWords(_ value: String) -> String {
         let pattern = #"=\?([^?]+)\?([BbQq])\?([^?]*)\?="#
@@ -463,11 +496,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     }
 
     func decodedMessage(forMessageData data: Data) -> MEDecodedMessage? {
-        // Cache lookup: try UUID first (for messages we just encoded), then
-        // Message-Id (for incoming messages from the server).
-        let messageUUID = Self.headerValue("x-universally-unique-identifier", in: data)
-        let messageId   = Self.headerValue("message-id", in: data)
-        let cacheKey = messageUUID ?? messageId
+        let cacheKey = Self.contentKey(data)
 
         if let cached = cachedDecodedMessage(for: cacheKey) {
             log.debug("decodedMessage: cache hit (\(data.count) bytes)")
@@ -527,8 +556,9 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                         return
                     }
                     log.debug("decodedMessage: verifying signature (\(signedData.count) data bytes, \(signatureData.count) sig bytes)")
-                    let status = try await GPGService.shared.verify(data: signedData, signature: signatureData)
+                    let rawStatus = try await GPGService.shared.verify(data: signedData, signature: signatureData)
                     log.debug("decodedMessage: verify completed")
+                    let status = rawStatus.checkingSenderIdentity(from: Self.senderEmail(in: data))
                     result = Self.makeDecodedMessage(data: data, status: status)
                 } catch let error as NSError {
                     Self.logNSError(error, prefix: "decodedMessage: verify error")
@@ -547,8 +577,9 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             // Encrypted (possibly also signed): decrypt.
             Task.detached {
                 do {
-                    let (plaintext, status) = try await GPGService.shared.decrypt(data: data)
+                    let (plaintext, rawStatus) = try await GPGService.shared.decrypt(data: data)
                     log.debug("decodedMessage: decrypt succeeded")
+                    let status = rawStatus.checkingSenderIdentity(from: Self.senderEmail(in: data))
                     // Check for protected subject (RFC 3156 / Memory Hole):
                     // if the outer subject is a placeholder like "..." and the
                     // decrypted message has a real subject, show it via banner.
@@ -581,8 +612,8 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
         // Cache the decoded result so subsequent calls (Mail's indexer often
         // calls decodedMessage 10+ times for the same message) return instantly.
-        if let key = cacheKey, let decoded = result {
-            storeDecodedMessageIfNeeded(decoded, for: key)
+        if let decoded = result {
+            storeDecodedMessage(decoded, for: cacheKey)
             log.debug("decodedMessage: cached result")
         }
 

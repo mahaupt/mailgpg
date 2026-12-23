@@ -16,6 +16,10 @@ Native macOS Mail extension for OpenPGP — sign, encrypt, and decrypt emails us
 brew install --cask mahaupt/mailgpg/mailgpg
 ```
 
+Open **MailGPG.app** once after installation and every upgrade to register and
+start its background helper. If macOS asks, allow MailGPG in **System Settings
+→ General → Login Items**.
+
 Then enable the extension:
 **Mail → Settings → Extensions → MailGPG ✓**
 
@@ -51,10 +55,14 @@ If you do not have a private key yet, create one with GnuPG:
 
 MailGPG uses a two-process design required by Apple's MailKit sandboxing:
 
-- **Host app** (`MailGPG.app`) — runs unsandboxed as a background service; executes GPG subprocesses and exposes results over XPC
+- **Host app** (`MailGPG.app`) — registers its bundled LaunchAgent with `SMAppService`; the agent runs unsandboxed, executes GPG subprocesses, and exposes results over XPC
 - **Mail extension** (`MailGPGExtension`) — sandboxed MailKit extension loaded by Mail; handles all UI and delegates GPG operations to the host app via XPC
 
-The host app is registered as a login item by the Homebrew cask and is automatically started at login.
+The Homebrew cask installs the app but does not write files into `~/Library/LaunchAgents`.
+On first launch, MailGPG registers its bundled helper with macOS and cleans up
+any legacy LaunchAgent plist left by an older cask version. Homebrew upgrades
+stop the old helper; open the app again so the new helper starts from the new
+app bundle.
 
 ## License
 

@@ -68,7 +68,11 @@ final class GPGServiceListener: NSObject, NSXPCListenerDelegate {
         // Note: PID-based lookup has a theoretical TOCTOU race (the process
         // could be replaced between connection and validation), but this is
         // acceptable for validating our own extension on the same machine.
-        let requirement = "identifier \"com.mahaupt.MailGPG.MailGPGExtension\""
+        let requirement = """
+            identifier "com.mahaupt.MailGPG.MailGPGExtension"
+            and anchor apple generic
+            and certificate leaf[subject.OU] = "ZM4SAL8656"
+            """
         let pid = connection.processIdentifier
 
         var secCode: SecCode?

@@ -137,94 +137,132 @@ extension GPGServiceImpl {
 
     // MARK: - GPG status parsers
 
-    /// Parse the `[GNUPG:]` status lines that GPG writes when `--status-fd 2`
-    /// is used during decryption. Returns a `SecurityStatus` describing what happened.
+    /// Parse the `[GNUPG:]` status lines captured from GPG's private status file.
     ///
     /// Key status tokens:
     ///   DECRYPTION_OKAY           — successfully decrypted
-    ///   GOODSIG <keyID> <name>    — a valid signature was found
+    ///   GOODSIG <keyID> <name>    — a signature candidate, paired with VALIDSIG
     ///   BADSIG  <keyID> <name>    — signature present but invalid (tampered?)
     ///   NO_PUBKEY <keyID>         — can't verify: public key not in keychain
-    func parseDecryptStatus(stderr: String) -> SecurityStatus {
-        var pending: [(email: String, keyID: String)] = []
-        var fingerprintByKeyID: [String: String] = [:]  // keyID → full fingerprint from VALIDSIG
-        var lastKeyID: String? = nil
+    func parseDecryptStatus(status: String) -> SecurityStatus {
+        var pending: (email: String, keyID: String)?
+        var signers: [Signer] = []
         var isEncrypted = false
+        var invalidSignature: String?
 
-        for line in stderr.components(separatedBy: "\n") {
-            if line.contains("[GNUPG:] DECRYPTION_OKAY") {
+        for line in status.components(separatedBy: "\n") {
+            let fields = statusFields(of: line)
+            guard let keywordField = fields.first else { continue }
+            let keyword = String(keywordField)
+            switch keyword {
+            case "DECRYPTION_OKAY":
                 isEncrypted = true
-            } else if line.contains("[GNUPG:] GOODSIG") {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 4 {
-                    let keyID = p[2]
-                    // GOODSIG name field is the full UID string "Name <email>"
-                    let (_, email) = parseUID(p[3...].joined(separator: " "))
-                    pending.append((email: email, keyID: keyID))
-                    lastKeyID = keyID
+            case "GOODSIG":
+                guard fields.count >= 3 else {
+                    pending = nil
+                    continue
                 }
-            } else if line.contains("[GNUPG:] VALIDSIG"), let kid = lastKeyID {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 3 { fingerprintByKeyID[kid] = p[2] }
-                lastKeyID = nil
-            } else if line.contains("[GNUPG:] BADSIG") {
-                let p = line.components(separatedBy: " ")
-                let keyID = p.count >= 3 ? p[2] : "unknown"
+                let keyID = String(fields[1])
+                let uid = fields.dropFirst(2).joined(separator: " ")
+                let (_, email) = parseUID(String(uid))
+                pending = (email, keyID)
+            case "VALIDSIG":
+                guard let signer = pending, fields.count >= 2 else { continue }
+                signers.append(Signer(
+                    email: signer.email,
+                    keyID: signer.keyID,
+                    fingerprint: String(fields[1]),
+                    trustLevel: .unknown))
+                pending = nil
+            case "BADSIG":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
                 return .signatureInvalid(reason: "Bad signature from key \(keyID)")
-            } else if line.contains("[GNUPG:] NO_PUBKEY") {
-                let p = line.components(separatedBy: " ")
-                let keyID = p.count >= 3 ? p[2] : "unknown"
+            case "ERRSIG":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
+                invalidSignature = "Signature is not valid for key \(keyID) (ERRSIG)"
+            case "REVKEYSIG", "EXPKEYSIG", "EXPSIG":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
+                return .signatureInvalid(reason: "Signature is not valid for key \(keyID) (\(keyword))")
+            case "NO_PUBKEY":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
                 return .keyNotFound(keyID: keyID)
+            default:
+                continue
             }
         }
 
-        let signers = pending.map { s in
-            Signer(email: s.email, keyID: s.keyID,
-                   fingerprint: fingerprintByKeyID[s.keyID] ?? s.keyID,
-                   trustLevel: .unknown)
+        if let invalidSignature {
+            return .signatureInvalid(reason: invalidSignature)
         }
         if isEncrypted { return .encrypted(signers: signers) }
         if !signers.isEmpty { return .signed(signers: signers) }
         return .plain
     }
 
-    /// Parse status lines from `gpg --verify --status-fd 1`.
-    func parseVerifyStatus(stdout: String, stderr: String) -> SecurityStatus {
-        let combined = stdout + "\n" + stderr
-        var keyID: String? = nil
-        var name: String? = nil
-        var fingerprint: String? = nil
+    /// Parse status lines from `gpg --verify`, captured from its private status file.
+    func parseVerifyStatus(status: String) -> SecurityStatus {
+        var pending: (email: String, keyID: String)?
+        var signers: [Signer] = []
+        var invalidSignature: String?
 
-        for line in combined.components(separatedBy: "\n") {
-            if line.contains("[GNUPG:] GOODSIG") {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 4 {
-                    keyID = p[2]
-                    // GOODSIG name field is the full UID string "Name <email>"
-                    let (_, email) = parseUID(p[3...].joined(separator: " "))
-                    name = email.isEmpty ? p[3...].joined(separator: " ") : email
+        for line in status.components(separatedBy: "\n") {
+            let fields = statusFields(of: line)
+            guard let keywordField = fields.first else { continue }
+            let keyword = String(keywordField)
+            switch keyword {
+            case "GOODSIG":
+                guard fields.count >= 3 else {
+                    pending = nil
+                    continue
                 }
-            } else if line.contains("[GNUPG:] VALIDSIG"), keyID != nil {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 3 { fingerprint = p[2] }
-            } else if line.contains("[GNUPG:] BADSIG") {
-                let p = line.components(separatedBy: " ")
-                let kid = p.count >= 3 ? p[2] : "unknown"
-                return .signatureInvalid(reason: "Bad signature from key \(kid)")
-            } else if line.contains("[GNUPG:] NO_PUBKEY") {
-                let p = line.components(separatedBy: " ")
-                let kid = p.count >= 3 ? p[2] : "unknown"
-                return .keyNotFound(keyID: kid)
+                let uid = fields.dropFirst(2).joined(separator: " ")
+                let (name, email) = parseUID(String(uid))
+                pending = (email.isEmpty ? name : email, String(fields[1]))
+            case "VALIDSIG":
+                guard let signer = pending, fields.count >= 2 else { continue }
+                signers.append(Signer(
+                    email: signer.email,
+                    keyID: signer.keyID,
+                    fingerprint: String(fields[1]),
+                    trustLevel: .unknown))
+                pending = nil
+            case "BADSIG":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
+                return .signatureInvalid(reason: "Bad signature from key \(keyID)")
+            case "ERRSIG":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
+                invalidSignature = "Signature is not valid for key \(keyID) (ERRSIG)"
+            case "REVKEYSIG", "EXPKEYSIG", "EXPSIG":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
+                return .signatureInvalid(reason: "Signature is not valid for key \(keyID) (\(keyword))")
+            case "NO_PUBKEY":
+                let keyID = fields.count >= 2 ? String(fields[1]) : "unknown"
+                return .keyNotFound(keyID: keyID)
+            default:
+                continue
             }
         }
 
-        if let keyID, let name {
-            let fp = fingerprint ?? keyID
-            return .signed(signers: [Signer(email: name, keyID: keyID, fingerprint: fp, trustLevel: .unknown)])
+        if let invalidSignature {
+            return .signatureInvalid(reason: invalidSignature)
         }
-        // Fallback: check human-readable stderr
-        if stderr.lowercased().contains("good signature") { return .signed(signers: []) }
-        return .signatureInvalid(reason: stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !signers.isEmpty {
+            return .signed(signers: signers)
+        }
+        return .signatureInvalid(reason: "No valid signature found")
+    }
+
+    private func statusFields(of line: String) -> [Substring] {
+        let prefix = "[GNUPG:] "
+        guard line.hasPrefix(prefix) else { return [] }
+        return line.dropFirst(prefix.count).split(whereSeparator: { $0.isWhitespace })
+    }
+
+    func hasStatus(_ keyword: String, in status: String) -> Bool {
+        status.components(separatedBy: "\n").contains {
+            guard let statusKeyword = statusFields(of: $0).first else { return false }
+            return String(statusKeyword) == keyword
+        }
     }
 
     /// Look up each signer's trust level in the local keyring and return an
@@ -273,9 +311,9 @@ extension GPGServiceImpl {
     /// Extract the fingerprint from `[GNUPG:] IMPORT_OK <flags> <fingerprint>` status output.
     func parseImportedFingerprint(from statusOutput: String) -> String? {
         for line in statusOutput.components(separatedBy: "\n") {
-            if line.contains("[GNUPG:] IMPORT_OK") {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 4 { return p[3] }
+            let fields = statusFields(of: line)
+            if fields.count >= 3, fields[0] == "IMPORT_OK" {
+                return String(fields[2])
             }
         }
         return nil

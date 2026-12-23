@@ -54,8 +54,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// Why separate stdout and stderr?
     /// - stdout carries the actual output (plaintext, signature, key listings).
     /// - stderr carries human-readable progress and error messages from GPG.
-    /// - When we pass `--status-fd 2`, GPG also writes machine-readable
-    ///   `[GNUPG:]` status lines to stderr, which we parse for signer info.
+    /// - Machine-readable status output is captured separately by `gpgWithStatus`.
     func gpg(_ args: [String], input: Data? = nil) throws -> (stdout: Data, stderr: String, exitCode: Int32) {
         let path = try GPGLocator.locate()
         let process = Process()
@@ -116,6 +115,35 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         group.wait()
         process.waitUntilExit()
         return (stdout, String(data: errData, encoding: .utf8) ?? "", process.terminationStatus)
+    }
+
+    /// Runs GPG with machine-readable status output redirected to a private file.
+    func gpgWithStatus(
+        _ args: [String],
+        input: Data? = nil
+    ) throws -> (stdout: Data, stderr: String, status: String, exitCode: Int32) {
+        let statusDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mailgpg-status-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: statusDirectory,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: statusDirectory) }
+
+        let statusURL = statusDirectory.appendingPathComponent("status")
+        guard FileManager.default.createFile(
+            atPath: statusURL.path,
+            contents: Data(),
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            throw GPGXPCError.make(.gpgFailed, message: "Could not create private GPG status file")
+        }
+
+        let (stdout, stderr, exitCode) = try gpg(
+            ["--status-file", statusURL.path] + args,
+            input: input)
+        let status = try String(contentsOf: statusURL, encoding: .utf8)
+        return (stdout, stderr, status, exitCode)
     }
 
     // MARK: - RFC 2822 / MIME helpers — see GPGServiceImpl+MIME.swift
@@ -318,22 +346,20 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         do {
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
             let payload = extractPGPPayload(from: data)
-            // --status-fd 2: write [GNUPG:] machine-readable lines to stderr
-            // so we can parse signer info without polluting stdout (plaintext).
-            let (plaintext, stderr, code) = try gpg(
-                ["--decrypt", "--batch", "--yes", "--status-fd", "2"],
+            let (plaintext, stderr, statusText, code) = try gpgWithStatus(
+                ["--decrypt", "--batch", "--yes"],
                 input: payload)
             // GPG exits non-zero (2) when the embedded signature can't be
             // verified (e.g. sender's public key not in keychain), even though
             // decryption itself succeeded. Treat DECRYPTION_OKAY as the
             // authoritative success indicator and only hard-fail if we got
             // neither that status nor a zero exit.
-            let decryptionOkay = stderr.contains("[GNUPG:] DECRYPTION_OKAY")
+            let decryptionOkay = hasStatus("DECRYPTION_OKAY", in: statusText)
             guard code == 0 || decryptionOkay else {
                 throw GPGXPCError.make(.gpgFailed,
                     message: "gpg decrypt failed (exit \(code)): \(stderr)")
             }
-            var status = parseDecryptStatus(stderr: stderr)
+            var status = parseDecryptStatus(status: statusText)
 
             // If the embedded signature couldn't be verified due to a missing
             // public key, try to fetch the sender's key and re-run the decrypt
@@ -344,10 +370,10 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 let keyFetched = (try? resolveKey(email: senderEmail, keyID: fallbackKeyID)) != nil
 
                 if keyFetched {
-                    let (_, stderr2, _) = try gpg(
-                        ["--decrypt", "--batch", "--yes", "--status-fd", "2"],
+                    let (_, _, statusText2, _) = try gpgWithStatus(
+                        ["--decrypt", "--batch", "--yes"],
                         input: payload)
-                    status = parseDecryptStatus(stderr: stderr2)
+                    status = parseDecryptStatus(status: statusText2)
                     log.info("decrypt: re-verified after key fetch")
                 }
             }
@@ -380,12 +406,15 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 throw GPGXPCError.make(.gpgFailed, message: "Could not create temporary signature file")
             }
 
-            // --status-fd 1: [GNUPG:] lines go to stdout so we can capture them cleanly.
-            let (stdoutData, stderr, _) = try gpg(
-                ["--verify", "--batch", "--status-fd", "1", sigURL.path, "-"],
+            let (_, stderr, statusText, code) = try gpgWithStatus(
+                ["--verify", "--batch", sigURL.path, "-"],
                 input: data)
-            let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-            let status = enrichWithTrust(parseVerifyStatus(stdout: stdout, stderr: stderr))
+            var parsedStatus = parseVerifyStatus(status: statusText)
+            if code != 0, case .signed = parsedStatus {
+                parsedStatus = .signatureInvalid(
+                    reason: "gpg verification failed (exit \(code)): \(stderr)")
+            }
+            let status = enrichWithTrust(parsedStatus)
             reply(try xpcEncode(status), nil)
         } catch {
             reply(nil, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))

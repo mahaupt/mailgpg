@@ -1,6 +1,7 @@
 // MessageSecurityHandler.swift
 // MailGPGExtension
 
+import CryptoKit
 import MailKit
 import os
 

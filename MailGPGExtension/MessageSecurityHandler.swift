@@ -24,6 +24,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     struct UUIDCacheEntry {
         let encodeResult: MEMessageEncodingResult?
+        let encodeCacheKey: String?
         let decodedMessage: MEDecodedMessage?
         let isNotMailGPGContent: Bool
     }
@@ -31,12 +32,13 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     private nonisolated static let inlinePGPMessageMarker = Data("-----BEGIN PGP MESSAGE-----".utf8)
     private nonisolated static let inlinePGPSignedMarker = Data("-----BEGIN PGP SIGNED MESSAGE-----".utf8)
 
-    private func cachedEncodeResult(for key: String?) -> MEMessageEncodingResult? {
-        guard let key else { return nil }
+    private func cachedEncodeResult(for uuid: String?, matching cacheKey: String) -> MEMessageEncodingResult? {
+        guard let uuid else { return nil }
         cacheLock.lock()
-        let cached = uuidCache[key]?.encodeResult
+        let entry = uuidCache[uuid]
         cacheLock.unlock()
-        return cached
+        guard entry?.encodeCacheKey == cacheKey else { return nil }
+        return entry?.encodeResult
     }
 
     private func cachedDecodedMessage(for key: String?) -> MEDecodedMessage? {
@@ -66,6 +68,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         if uuidCache[key] == nil {
             uuidCache[key] = UUIDCacheEntry(
                 encodeResult: nil,
+                encodeCacheKey: nil,
                 decodedMessage: decoded,
                 isNotMailGPGContent: false)
         }
@@ -78,6 +81,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         if uuidCache[key] == nil {
             uuidCache[key] = UUIDCacheEntry(
                 encodeResult: nil,
+                encodeCacheKey: nil,
                 decodedMessage: nil,
                 isNotMailGPGContent: true)
         }
@@ -92,6 +96,21 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     private nonisolated static func logNSError(_ error: NSError, prefix: StaticString) {
         log.error("\(prefix, privacy: .public) domain=\(error.domain, privacy: .public) code=\(error.code)")
+    }
+
+    private nonisolated static func encodeCacheKey(
+        messageData: Data,
+        shouldSign: Bool,
+        shouldEncrypt: Bool,
+        signerFingerprint: String?,
+        recipientFingerprints: [String]
+    ) -> String {
+        let contentHash = SHA256.hash(data: messageData)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let signer = signerFingerprint?.uppercased() ?? ""
+        let recipients = recipientFingerprints.map { $0.uppercased() }.sorted()
+        return "\(contentHash)|\(shouldSign)|\(shouldEncrypt)|\(signer)|\(recipients.joined(separator: ","))"
     }
 
 
@@ -181,13 +200,6 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             completionHandler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
             return
         }
-        let cachedEncode = cachedEncodeResult(for: messageUUID)
-        if let cached = cachedEncode {
-            log.info("encode: UUID cache hit (\(body.count) bytes)")
-            completionHandler(cached)
-            return
-        }
-
         let senderEmail  = message.fromAddress.bareAddress
         let state = sessionState(for: message)
         let fingerprints = state?.recipientKeys.values.map(\.fingerprint) ?? []
@@ -255,6 +267,27 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     log.info("encode: added sender key to encryption recipients")
                 }
 
+                if shouldSign && signerKey == nil {
+                    log.error("encode: no usable secret key found for sender")
+                    completionHandler(MEMessageEncodingResult(
+                        encodedMessage: nil,
+                        signingError: GPGXPCError.make(.keyNotFound, message: "No secret key found for \(senderEmail)"),
+                        encryptionError: nil))
+                    return
+                }
+
+                let encodeCacheKey = Self.encodeCacheKey(
+                    messageData: body,
+                    shouldSign: shouldSign,
+                    shouldEncrypt: shouldEncrypt,
+                    signerFingerprint: signerKey?.fingerprint,
+                    recipientFingerprints: encryptFingerprints)
+                if let cached = self.cachedEncodeResult(for: messageUUID, matching: encodeCacheKey) {
+                    log.info("encode: matching cache hit (\(body.count) bytes)")
+                    completionHandler(cached)
+                    return
+                }
+
                 if shouldSign {
                     guard let signerKey else {
                         log.error("encode: no usable secret key found for sender")
@@ -315,6 +348,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     self.storeCacheEntry(
                         UUIDCacheEntry(
                             encodeResult: encodeResult,
+                            encodeCacheKey: encodeCacheKey,
                             decodedMessage: decoded,
                             isNotMailGPGContent: false),
                         for: uuid)

@@ -8,8 +8,7 @@ struct MailGPGApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        // Registration and status are handled by AppDelegate when the user
-        // opens the app; this scene intentionally adds no Settings window.
+        // The host app has no user-facing windows; it only registers its helper.
         Settings { EmptyView() }
     }
 }

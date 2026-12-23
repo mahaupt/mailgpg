@@ -17,8 +17,9 @@ brew install --cask mahaupt/mailgpg/mailgpg
 ```
 
 Open **MailGPG.app** once after installation and every upgrade to register and
-start its background helper. If macOS asks, allow MailGPG in **System Settings
-→ General → Login Items**.
+start its background helper. The app closes without opening a window; the
+helper continues running in the background. If macOS asks, allow MailGPG in
+**System Settings → General → Login Items**.
 
 Then enable the extension:
 **Mail → Settings → Extensions → MailGPG ✓**

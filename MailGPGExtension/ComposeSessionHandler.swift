@@ -87,9 +87,21 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
                     : localKeysByEmail[email]
 
                 if let key {
-                    keyStatus[email] = .found
-                    recipientKeys[email] = key
-                    annotations[address] = .success(withLocalizedDescription: "Key: \(key.keyID)")
+                    if shouldEncrypt,
+                       let pinned = await GPGService.shared.pinnedFingerprint(for: email),
+                       RecipientKeyPinPolicy.shouldBlock(pinnedFingerprint: pinned, key: key) {
+                        keyStatus[email] = .keyChanged
+                        recipientKeys[email] = key
+                        annotations[address] = .warning(withLocalizedDescription:
+                            "Key changed (was \(String(pinned.suffix(8))), now \(key.keyID))")
+                    } else {
+                        if shouldEncrypt {
+                            await GPGService.shared.pin(fingerprint: key.fingerprint, for: email)
+                        }
+                        keyStatus[email] = .found
+                        recipientKeys[email] = key
+                        annotations[address] = .success(withLocalizedDescription: "Key: \(key.keyID)")
+                    }
                 } else {
                     keyStatus[email] = .notFound
                     let message = shouldEncrypt ? "No public key" : "No local public key"

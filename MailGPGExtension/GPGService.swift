@@ -290,6 +290,21 @@ actor GPGService {
 
     private static let defaults = UserDefaults(suiteName: "group.com.mahaupt.mailgpg")
 
+    // MARK: - Pinned recipient keys (trust on first use)
+
+    private static let pinnedKeysDefault = "pinnedKeys"
+
+    func pinnedFingerprint(for email: String) -> String? {
+        let map = Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]
+        return map?[email.lowercased()]
+    }
+
+    func pin(fingerprint: String, for email: String) {
+        var map = (Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]) ?? [:]
+        map[email.lowercased()] = fingerprint.uppercased()
+        Self.defaults?.set(map, forKey: Self.pinnedKeysDefault)
+    }
+
     func getDefaultSigningKey() -> String? {
         Self.defaults?.string(forKey: "defaultSigningKeyFingerprint")
     }

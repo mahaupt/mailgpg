@@ -149,3 +149,12 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         return usable.first
     }
 }
+
+enum RecipientKeyPinPolicy {
+    static func shouldBlock(pinnedFingerprint: String?, key: KeyInfo) -> Bool {
+        guard let pinnedFingerprint else { return false }
+        let pinned = pinnedFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let current = key.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return !key.trusted && !pinned.isEmpty && pinned != current
+    }
+}

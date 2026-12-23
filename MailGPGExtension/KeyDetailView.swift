@@ -170,6 +170,13 @@ struct KeyDetailView: View {
         Task {
             do {
                 try await GPGService.shared.lsignKey(fingerprint: key.fingerprint)
+                for email in key.allEmails {
+                    await GPGService.shared.pin(fingerprint: key.fingerprint, for: email)
+                }
+                await MainActor.run {
+                    ComposeStateStore.shared.acceptVerifiedRecipientKey(key)
+                }
+                MessageSecurityHandler.shared.clearUUIDCache()
                 isVerified = true
             } catch {
                 errorMessage = "Failed to verify key: \(error.localizedDescription)"

@@ -44,6 +44,7 @@ If you do not have a private key yet, create one with GnuPG:
 - **Decrypt** incoming encrypted emails inline in Mail
 - **Verify** signatures on incoming signed emails
 - **Key lookup** — automatically fetches missing public keys from keyservers when encryption is enabled
+- **Recipient key pinning** — remembers the first fingerprint used for each recipient and blocks unverified key changes
 - **Key management** — import, delete, set trust levels, manage public and private keys
 - Per-compose controls via a panel in the Mail compose window
 

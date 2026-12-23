@@ -164,6 +164,30 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             completionHandler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
             return
         }
+
+        let senderEmail = message.fromAddress.bareAddress
+        let state = sessionState(for: message)
+        let allRecipients = message.toAddresses + message.ccAddresses + message.bccAddresses
+        if shouldEncrypt {
+            let changedEmails = allRecipients
+                .map { $0.bareAddress }
+                .filter { state?.recipientKeyStatus[$0] == .keyChanged }
+            if !changedEmails.isEmpty {
+                let list = changedEmails.joined(separator: ", ")
+                log.error("encode: refusing to encrypt — \(changedEmails.count) recipient key(s) changed")
+                completionHandler(MEMessageEncodingResult(
+                    encodedMessage: nil,
+                    signingError: nil,
+                    encryptionError: NSError(
+                        domain: "com.mahaupt.mailgpg", code: 5,
+                        userInfo: [NSLocalizedDescriptionKey:
+                            "The public key for these recipients has changed:\n\(list)\n\n" +
+                            "Confirm the new fingerprint with each recipient through another channel, " +
+                            "then verify the key in Manage Keys to accept it."])))
+                return
+            }
+        }
+
         let cachedEncode = cachedEncodeResult(for: messageUUID)
         if let cached = cachedEncode {
             log.info("encode: UUID cache hit (\(body.count) bytes)")
@@ -171,13 +195,10 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             return
         }
 
-        let senderEmail  = message.fromAddress.bareAddress
-        let state = sessionState(for: message)
         let fingerprints = state?.recipientKeys.values.map(\.fingerprint) ?? []
 
         // Check if encryption is requested but some recipients are missing keys.
         if shouldEncrypt {
-            let allRecipients = message.toAddresses + message.ccAddresses + message.bccAddresses
             let missingEmails = allRecipients
                 .map { $0.bareAddress }
                 .filter { state?.recipientKeyStatus[$0] == .notFound }

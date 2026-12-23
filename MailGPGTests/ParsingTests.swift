@@ -253,6 +253,41 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(selectedForDomain?.fingerprint, newKey.fingerprint)
     }
 
+    func testRecipientKeyPinPolicyBlocksUnverifiedKeyChanges() {
+        let unverifiedKey = KeyInfo(
+            fingerprint: "AAAABBBBCCCCDDDD111122223333AAAABBBBCCCC",
+            keyID: "AAAABBBB",
+            email: "alice@example.com",
+            name: "Alice",
+            trustLevel: .unknown,
+            validity: .unknown,
+            hasSecretKey: false,
+            expiresAt: nil,
+            isRevoked: false)
+
+        XCTAssertFalse(RecipientKeyPinPolicy.shouldBlock(pinnedFingerprint: nil, key: unverifiedKey))
+        XCTAssertFalse(RecipientKeyPinPolicy.shouldBlock(
+            pinnedFingerprint: "aaaabbbbccccdddd111122223333aaaabbbbcccc",
+            key: unverifiedKey))
+        XCTAssertTrue(RecipientKeyPinPolicy.shouldBlock(
+            pinnedFingerprint: "1111111111111111111111111111111122222222",
+            key: unverifiedKey))
+
+        let verifiedKey = KeyInfo(
+            fingerprint: unverifiedKey.fingerprint,
+            keyID: unverifiedKey.keyID,
+            email: unverifiedKey.email,
+            name: unverifiedKey.name,
+            trustLevel: .unknown,
+            validity: .full,
+            hasSecretKey: false,
+            expiresAt: nil,
+            isRevoked: false)
+        XCTAssertFalse(RecipientKeyPinPolicy.shouldBlock(
+            pinnedFingerprint: "1111111111111111111111111111111122222222",
+            key: verifiedKey))
+    }
+
     func testSelectSigningKey_matchesSecondaryUIDWithoutDefault() {
         let keyA = KeyInfo(
             fingerprint: "1111111111111111111111111111111111111111",

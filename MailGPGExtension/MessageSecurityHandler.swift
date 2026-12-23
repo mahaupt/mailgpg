@@ -11,8 +11,8 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     static let shared = MessageSecurityHandler()
 
-    /// Encoding is keyed by Mail's UUID; decoding is keyed by the exact message
-    /// content so attacker-controlled headers cannot alias another message.
+    /// Encoding is keyed by Mail's UUID and effective inputs; decoding is keyed
+    /// by exact message content so attacker-controlled headers cannot alias it.
     private var encodeCache: [String: MEMessageEncodingResult] = [:]
     private var decodeCache: [String: MEDecodedMessage] = [:]
     private var notOursCache: Set<String> = []
@@ -75,6 +75,31 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     private nonisolated static func logNSError(_ error: NSError, prefix: StaticString) {
         log.error("\(prefix, privacy: .public) domain=\(error.domain, privacy: .public) code=\(error.code)")
+    }
+
+    private nonisolated static func encodeCacheKey(
+        messageUUID: String,
+        messageData: Data,
+        shouldSign: Bool,
+        shouldEncrypt: Bool,
+        signerFingerprint: String?,
+        recipientFingerprints: [String]
+    ) -> String {
+        let contentHash = SHA256.hash(data: messageData)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let signer = signerFingerprint?.uppercased() ?? ""
+        let recipients = recipientFingerprints.map { $0.uppercased() }.sorted()
+        let components = [
+            messageUUID,
+            contentHash,
+            String(shouldSign),
+            String(shouldEncrypt),
+            signer,
+            recipients.map { "\($0.utf8.count):\($0)" }.joined()
+        ]
+        let keyMaterial = Data(components.map { "\($0.utf8.count):\($0)" }.joined().utf8)
+        return SHA256.hash(data: keyMaterial).map { String(format: "%02x", $0) }.joined()
     }
 
 
@@ -259,6 +284,30 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     log.info("encode: added sender key to encryption recipients")
                 }
 
+                if shouldSign && signerKey == nil {
+                    log.error("encode: no usable secret key found for sender")
+                    completionHandler(MEMessageEncodingResult(
+                        encodedMessage: nil,
+                        signingError: GPGXPCError.make(.keyNotFound, message: "No secret key found for \(senderEmail)"),
+                        encryptionError: nil))
+                    return
+                }
+
+                let encodeCacheKey = messageUUID.map {
+                    Self.encodeCacheKey(
+                        messageUUID: $0,
+                        messageData: body,
+                        shouldSign: shouldSign,
+                        shouldEncrypt: shouldEncrypt,
+                        signerFingerprint: signerKey?.fingerprint,
+                        recipientFingerprints: encryptFingerprints)
+                }
+                if let cached = self.cachedEncodeResult(for: encodeCacheKey) {
+                    log.info("encode: matching cache hit (\(body.count) bytes)")
+                    completionHandler(cached)
+                    return
+                }
+
                 if shouldSign {
                     guard let signerKey else {
                         log.error("encode: no usable secret key found for sender")
@@ -300,8 +349,8 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
                 // Keep encode retries keyed by UUID, but bind decoded results to
                 // the encoded bytes rather than sender-controlled message headers.
-                if let uuid = messageUUID {
-                    self.storeEncodeResult(encodeResult, for: uuid)
+                if let encodeCacheKey {
+                    self.storeEncodeResult(encodeResult, for: encodeCacheKey)
                 }
                 let signer = signerKey.map {
                     Signer(email: $0.email, keyID: $0.keyID,

@@ -8,8 +8,7 @@ struct MailGPGApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        // No windows — the host app runs headless as an XPC service.
-        // All user interaction happens through the Mail extension.
+        // The host app has no user-facing windows; it only registers its helper.
         Settings { EmptyView() }
     }
 }

@@ -20,6 +20,7 @@
 		1FE946982F6AAE4C0049A0F8 /* SecurityStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FE946962F6AAE4C0049A0F8 /* SecurityStatus.swift */; };
 		B865AAE3664A45DB8D022CEA /* TrustLevel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E740A487D0E04695BEC7B959 /* TrustLevel.swift */; };
 		C44923A61DF642298128C68C /* TrustLevel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E740A487D0E04695BEC7B959 /* TrustLevel.swift */; };
+		A61000012FDC4A4A9E820002 /* com.mahaupt.mailgpg.plist in Copy Launch Agent */ = {isa = PBXBuildFile; fileRef = A61000012FDC4A4A9E820001 /* com.mahaupt.mailgpg.plist */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -51,6 +52,17 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A61000012FDC4A4A9E820003 /* Copy Launch Agent */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchAgents;
+			dstSubfolderSpec = 1;
+			files = (
+				A61000012FDC4A4A9E820002 /* com.mahaupt.mailgpg.plist in Copy Launch Agent */,
+			);
+			name = "Copy Launch Agent";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -69,6 +81,7 @@
 		AABB0002AABB0002AABB0002 /* MailGPGTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MailGPGTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AABB00CC00CCAABB00CC00CC /* MailGPG.xctestplan */ = {isa = PBXFileReference; lastKnownFileType = text; path = MailGPG.xctestplan; sourceTree = "<group>"; };
 		E740A487D0E04695BEC7B959 /* TrustLevel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrustLevel.swift; sourceTree = "<group>"; };
+		A61000012FDC4A4A9E820001 /* com.mahaupt.mailgpg.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.mahaupt.mailgpg.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -145,6 +158,7 @@
 			children = (
 				1F3247A62F69F97400156831 /* Shared */,
 				1F5965B12F699227000486DC /* MailGPG */,
+				A61000012FDC4A4A9E820004 /* LaunchAgent */,
 				1F5965C22F69928A000486DC /* MailGPGExtension */,
 				AABB0003AABB0003AABB0003 /* MailGPGTests */,
 				AABB00CC00CCAABB00CC00CC /* MailGPG.xctestplan */,
@@ -191,6 +205,14 @@
 			path = .github;
 			sourceTree = "<group>";
 		};
+		A61000012FDC4A4A9E820004 /* LaunchAgent */ = {
+			isa = PBXGroup;
+			children = (
+				A61000012FDC4A4A9E820001 /* com.mahaupt.mailgpg.plist */,
+			);
+			path = LaunchAgent;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -202,6 +224,7 @@
 				1F5965AC2F699227000486DC /* Frameworks */,
 				1F5965AD2F699227000486DC /* Resources */,
 				1F5965DF2F69928A000486DC /* Embed Foundation Extensions */,
+				A61000012FDC4A4A9E820003 /* Copy Launch Agent */,
 			);
 			buildRules = (
 			);

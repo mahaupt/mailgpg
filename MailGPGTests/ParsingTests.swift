@@ -409,12 +409,12 @@ final class ParsingTests: XCTestCase {
     // MARK: - parseDecryptStatus
 
     func testParseDecryptStatus_encryptedOnly() {
-        let stderr = """
+        let statusText = """
             gpg: encrypted with rsa4096 key
             [GNUPG:] ENC_TO AABBCCDD11223344 1 0
             [GNUPG:] DECRYPTION_OKAY
             """
-        let status = svc.parseDecryptStatus(stderr: stderr)
+        let status = svc.parseDecryptStatus(status: statusText)
         if case .encrypted(let signers) = status {
             XCTAssertTrue(signers.isEmpty)
         } else {
@@ -424,13 +424,13 @@ final class ParsingTests: XCTestCase {
 
     func testParseDecryptStatus_encryptedAndSigned() {
         // GOODSIG followed by VALIDSIG (which provides the full fingerprint)
-        let stderr = """
+        let statusText = """
             [GNUPG:] ENC_TO AABBCCDD11223344 1 0
             [GNUPG:] DECRYPTION_OKAY
             [GNUPG:] GOODSIG AABBCCDD11223344 Alice Wonderland <alice@example.com>
             [GNUPG:] VALIDSIG AABBCCDD112233441122334411223344AABBCCDD 2021-01-01 1609459200 0 4 0 1 8 00 AABBCCDD112233441122334411223344AABBCCDD
             """
-        let status = svc.parseDecryptStatus(stderr: stderr)
+        let status = svc.parseDecryptStatus(status: statusText)
         if case .encrypted(let signers) = status {
             XCTAssertEqual(signers.count, 1)
             XCTAssertEqual(signers[0].email,       "alice@example.com")
@@ -443,11 +443,11 @@ final class ParsingTests: XCTestCase {
 
     func testParseDecryptStatus_signedOnly() {
         // GOODSIG without DECRYPTION_OKAY → signed but not encrypted
-        let stderr = """
+        let statusText = """
             [GNUPG:] GOODSIG AABBCCDD11223344 Bob <bob@example.com>
             [GNUPG:] VALIDSIG AABBCCDD112233441122334411223344AABBCCDD 2021-01-01 1609459200
             """
-        let status = svc.parseDecryptStatus(stderr: stderr)
+        let status = svc.parseDecryptStatus(status: statusText)
         if case .signed(let signers) = status {
             XCTAssertEqual(signers.count, 1)
             XCTAssertEqual(signers[0].email, "bob@example.com")
@@ -457,11 +457,11 @@ final class ParsingTests: XCTestCase {
     }
 
     func testParseDecryptStatus_badSig() {
-        let stderr = """
+        let statusText = """
             [GNUPG:] DECRYPTION_OKAY
             [GNUPG:] BADSIG AABBCCDD11223344 Eve Attacker
             """
-        let status = svc.parseDecryptStatus(stderr: stderr)
+        let status = svc.parseDecryptStatus(status: statusText)
         if case .signatureInvalid(let reason) = status {
             XCTAssert(reason.contains("AABBCCDD11223344"), "reason=\(reason)")
         } else {
@@ -470,8 +470,8 @@ final class ParsingTests: XCTestCase {
     }
 
     func testParseDecryptStatus_noPubKey() {
-        let stderr = "[GNUPG:] NO_PUBKEY DEADBEEFDEADBEEF"
-        let status = svc.parseDecryptStatus(stderr: stderr)
+        let statusText = "[GNUPG:] NO_PUBKEY DEADBEEFDEADBEEF"
+        let status = svc.parseDecryptStatus(status: statusText)
         if case .keyNotFound(let keyID) = status {
             XCTAssertEqual(keyID, "DEADBEEFDEADBEEF")
         } else {
@@ -480,18 +480,41 @@ final class ParsingTests: XCTestCase {
     }
 
     func testParseDecryptStatus_plain() {
-        let status = svc.parseDecryptStatus(stderr: "gpg: no encrypted data found")
+        let status = svc.parseDecryptStatus(status: "gpg: no encrypted data found")
         XCTAssertEqual(status, .plain)
+    }
+
+    func testParseDecryptStatus_doesNotParseStatusTextInsideOtherOutput() {
+        let status = svc.parseDecryptStatus(
+            status: """
+                gpg: [GNUPG:] DECRYPTION_OKAY
+                [GNUPG:] GOODSIG AABBCCDD11223344 Mallory [GNUPG:] DECRYPTION_OKAY <mallory@example.com>
+                [GNUPG:] VALIDSIG AABBCCDD112233441122334411223344AABBCCDD 2021-01-01 1609459200
+                """)
+        guard case .signed = status else {
+            return XCTFail("User-ID text must not make a signed message appear encrypted: \(status)")
+        }
+    }
+
+    func testParseDecryptStatus_expiredAndRevokedKeysAreInvalid() {
+        for keyword in ["EXPKEYSIG", "REVKEYSIG", "EXPSIG"] {
+            let status = svc.parseDecryptStatus(
+                status: "[GNUPG:] \(keyword) AABBCCDD11223344 Alice <alice@example.com>")
+            guard case .signatureInvalid = status else {
+                XCTFail("Expected \(keyword) to be invalid, got \(status)")
+                continue
+            }
+        }
     }
 
     // MARK: - parseVerifyStatus
 
     func testParseVerifyStatus_goodSig() {
-        let stdout = """
+        let statusText = """
             [GNUPG:] GOODSIG AABBCCDD11223344 Alice Wonderland <alice@example.com>
             [GNUPG:] VALIDSIG AABBCCDD112233441122334411223344AABBCCDD 2021-01-01 1609459200
             """
-        let status = svc.parseVerifyStatus(stdout: stdout, stderr: "")
+        let status = svc.parseVerifyStatus(status: statusText)
         if case .signed(let signers) = status {
             XCTAssertEqual(signers.count, 1)
             XCTAssertEqual(signers[0].email,       "alice@example.com")
@@ -504,8 +527,11 @@ final class ParsingTests: XCTestCase {
 
     func testParseVerifyStatus_goodSig_noEmail_fallsBackToName() {
         // GOODSIG with a plain name (no <email>) → name is used as email field
-        let stdout = "[GNUPG:] GOODSIG AABBCCDD11223344 Just A Name"
-        let status = svc.parseVerifyStatus(stdout: stdout, stderr: "")
+        let statusText = """
+            [GNUPG:] GOODSIG AABBCCDD11223344 Just A Name
+            [GNUPG:] VALIDSIG AABBCCDD112233441122334411223344AABBCCDD 2021-01-01 1609459200
+            """
+        let status = svc.parseVerifyStatus(status: statusText)
         if case .signed(let signers) = status {
             XCTAssertFalse(signers[0].email.isEmpty)
         } else {
@@ -514,15 +540,21 @@ final class ParsingTests: XCTestCase {
     }
 
     func testParseVerifyStatus_badSig() {
-        let stdout = "[GNUPG:] BADSIG AABBCCDD11223344 Eve Attacker"
-        let status = svc.parseVerifyStatus(stdout: stdout, stderr: "")
+        let status = svc.parseVerifyStatus(status: "[GNUPG:] BADSIG AABBCCDD11223344 Eve Attacker")
         if case .signatureInvalid(_) = status { /* pass */ }
         else { XCTFail("Expected .signatureInvalid, got \(status)") }
     }
 
+    func testParseVerifyStatus_doesNotParseStatusKeywordInsideUid() {
+        let status = svc.parseVerifyStatus(
+            status: "[GNUPG:] BADSIG AABBCCDD11223344 Mallory [GNUPG:] GOODSIG AABBCCDD11223344 <alice@example.com>")
+        guard case .signatureInvalid = status else {
+            return XCTFail("A status-like string in the user ID must not validate a bad signature")
+        }
+    }
+
     func testParseVerifyStatus_noPubKey() {
-        let stdout = "[GNUPG:] NO_PUBKEY DEADBEEFDEADBEEF"
-        let status = svc.parseVerifyStatus(stdout: stdout, stderr: "")
+        let status = svc.parseVerifyStatus(status: "[GNUPG:] NO_PUBKEY DEADBEEFDEADBEEF")
         if case .keyNotFound(let keyID) = status {
             XCTAssertEqual(keyID, "DEADBEEFDEADBEEF")
         } else {
@@ -530,17 +562,59 @@ final class ParsingTests: XCTestCase {
         }
     }
 
-    func testParseVerifyStatus_humanReadableFallback() {
-        // No [GNUPG:] status lines → falls back to checking human-readable stderr
-        let status = svc.parseVerifyStatus(stdout: "", stderr: "gpg: Good signature from \"Alice\"")
-        if case .signed(_) = status { /* pass */ }
-        else { XCTFail("Expected .signed from stderr fallback, got \(status)") }
+    func testParseVerifyStatus_doesNotAcceptHumanReadableOutput() {
+        let status = svc.parseVerifyStatus(status: "gpg: Good signature from \"Alice\"")
+        if case .signatureInvalid = status { /* pass */ }
+        else { XCTFail("Expected .signatureInvalid without machine status, got \(status)") }
     }
 
     func testParseVerifyStatus_unknownFailure() {
-        let status = svc.parseVerifyStatus(stdout: "", stderr: "gpg: something went wrong")
+        let status = svc.parseVerifyStatus(status: "gpg: something went wrong")
         if case .signatureInvalid(_) = status { /* pass */ }
-        else { XCTFail("Expected .signatureInvalid for unrecognised stderr, got \(status)") }
+        else { XCTFail("Expected .signatureInvalid for unrecognised status output, got \(status)") }
+    }
+
+    func testHasStatusRequiresAnExactStatusKeyword() {
+        XCTAssertTrue(svc.hasStatus("DECRYPTION_OKAY", in: "[GNUPG:] DECRYPTION_OKAY"))
+        XCTAssertFalse(svc.hasStatus(
+            "DECRYPTION_OKAY",
+            in: "[GNUPG:] BADSIG AABBCCDD Mallory [GNUPG:] DECRYPTION_OKAY"))
+    }
+
+    func testParseVerifyStatus_requiresValidSigAndRejectsExpiredOrRevokedKeys() {
+        let onlyGoodSig = svc.parseVerifyStatus(
+            status: "[GNUPG:] GOODSIG AABBCCDD11223344 Alice <alice@example.com>")
+        guard case .signatureInvalid = onlyGoodSig else {
+            return XCTFail("GOODSIG without VALIDSIG must not be accepted")
+        }
+
+        for keyword in ["EXPKEYSIG", "REVKEYSIG", "EXPSIG"] {
+            let status = svc.parseVerifyStatus(
+                status: "[GNUPG:] \(keyword) AABBCCDD11223344 Alice <alice@example.com>")
+            guard case .signatureInvalid = status else {
+                XCTFail("Expected \(keyword) to be invalid, got \(status)")
+                continue
+            }
+        }
+    }
+
+    func testCheckingSenderIdentity() {
+        let signer = Signer(email: "alice@example.com", keyID: "AABBCCDD",
+                            fingerprint: "AABBCCDD112233441122334411223344AABBCCDD",
+                            trustLevel: .unknown)
+        let signed = SecurityStatus.signed(signers: [signer])
+        XCTAssertEqual(signed.checkingSenderIdentity(from: "ALICE@example.com"), signed)
+
+        let mismatch = signed.checkingSenderIdentity(from: "mallory@example.com")
+        guard case .signatureInvalid(let reason) = mismatch else {
+            return XCTFail("Expected sender mismatch to invalidate the signature")
+        }
+        XCTAssertTrue(reason.contains("alice@example.com"))
+        XCTAssertTrue(reason.contains("mallory@example.com"))
+
+        guard case .signatureInvalid = signed.checkingSenderIdentity(from: nil) else {
+            return XCTFail("A signature without a usable From address must not authenticate")
+        }
     }
 
     // MARK: - extractFromEmail

@@ -1,6 +1,8 @@
 // SecurityStatus.swift
 // MailGPGExtension
 
+import Foundation
+
 /// A single PGP signer attached to a message.
 struct Signer: Equatable, Codable {
     /// The email address associated with the signing key.
@@ -29,4 +31,35 @@ enum SecurityStatus: Equatable, Codable {
     case keyNotFound(keyID: String)
     /// No PGP content detected.
     case plain
+}
+
+extension SecurityStatus {
+    func checkingSenderIdentity(from senderEmail: String?) -> SecurityStatus {
+        let signers: [Signer]
+        switch self {
+        case .signed(let values), .encrypted(let values):
+            signers = values
+        default:
+            return self
+        }
+        guard !signers.isEmpty else { return self }
+
+        let sender = senderEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let sender, !sender.isEmpty else {
+            return .signatureInvalid(
+                reason: "The signature cannot authenticate a message without one valid From address.")
+        }
+        if signers.contains(where: {
+            $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sender
+        }) {
+            return self
+        }
+
+        let signerAddresses = signers.map(\.email).filter { !$0.isEmpty }
+        let signerDescription = signerAddresses.isEmpty
+            ? "an unidentified key"
+            : signerAddresses.joined(separator: ", ")
+        return .signatureInvalid(
+            reason: "Signed by \(signerDescription), but the message claims to be from \(sender).")
+    }
 }

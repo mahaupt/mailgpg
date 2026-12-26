@@ -350,26 +350,26 @@ final class MIMEHelpersTests: XCTestCase {
 
     func testBuildSignedPart_inheritsLFLineEnding() {
         let headers = "From: a\nContent-Type: text/plain\n"
-        let result  = svc.buildSignedPart(rawHeaders: headers, body: "Hi".data(using: .utf8)!)
+        let result  = String(decoding: svc.buildSignedPart(rawHeaders: headers, body: "Hi".data(using: .utf8)!), as: UTF8.self)
         XCTAssertFalse(result.contains("\r\n"), "LF message must produce LF signed part; result=\(result.debugDescription)")
     }
 
     func testBuildSignedPart_inheritsCRLFLineEnding() {
         let headers = "From: a\r\nContent-Type: text/plain\r\n"
-        let result  = svc.buildSignedPart(rawHeaders: headers, body: "Hi".data(using: .utf8)!)
+        let result  = String(decoding: svc.buildSignedPart(rawHeaders: headers, body: "Hi".data(using: .utf8)!), as: UTF8.self)
         XCTAssert(result.contains("\r\n"))
     }
 
     func testBuildSignedPart_startsWithContentType() {
         // RFC 3156 §5: signed content starts with Content-Type header, not envelope headers
         let headers = "From: a\nContent-Type: text/plain; charset=utf-8\n"
-        let result  = svc.buildSignedPart(rawHeaders: headers, body: "Body".data(using: .utf8)!)
+        let result  = String(decoding: svc.buildSignedPart(rawHeaders: headers, body: "Body".data(using: .utf8)!), as: UTF8.self)
         XCTAssert(result.hasPrefix("Content-Type:"), "result=\(result.debugDescription)")
     }
 
     func testBuildSignedPart_hasBlankLineBeforeBody() {
         let headers = "From: a\nContent-Type: text/plain\n"
-        let result  = svc.buildSignedPart(rawHeaders: headers, body: "TheBody".data(using: .utf8)!)
+        let result  = String(decoding: svc.buildSignedPart(rawHeaders: headers, body: "TheBody".data(using: .utf8)!), as: UTF8.self)
         XCTAssert(result.contains("\n\nTheBody"), "result=\(result.debugDescription)")
     }
 
@@ -506,5 +506,41 @@ final class MIMEHelpersTests: XCTestCase {
         XCTAssert(body.contains("Tschüß nach dem Block"), "body=\(body)")
         XCTAssertFalse(body.contains("=C3=BC"), "QP escapes should be decoded; body=\(body)")
         XCTAssertFalse(body.contains("-----BEGIN PGP MESSAGE-----"), "body=\(body)")
+    }
+}
+
+final class DecodeCacheTests: XCTestCase {
+    func testTimeoutSharesWorkAndKeepsLateResult() throws {
+        let cache = DecodeCache<Int>()
+        let release = DispatchSemaphore(value: 0)
+        XCTAssertThrowsError(try cache.decode(key: "a", timeout: 0.2) { finish in
+            DispatchQueue.global().async {
+                release.wait()
+                finish(42)
+            }
+        })
+        release.signal()
+        XCTAssertEqual(try cache.decode(key: "a", timeout: 1) { _ in
+            XCTFail("Started duplicate work")
+        }, 42)
+    }
+
+    func testEvictionAndInvalidation() throws {
+        let cache = DecodeCache<Int>(limit: 2)
+        cache.store(1, for: "a")
+        cache.store(2, for: "b")
+        cache.store(3, for: "c")
+        XCTAssertEqual(try cache.decode(key: "a", timeout: 1) { $0(4) }, 4)
+        cache.removeAll()
+        XCTAssertEqual(try cache.decode(key: "c", timeout: 1) { $0(5) }, 5)
+    }
+
+    func testFailedDecodeCanRetryAndFirstCallbackWins() throws {
+        let cache = DecodeCache<Int>()
+        XCTAssertNil(try cache.decode(key: "a", timeout: 1) { $0(nil) })
+        XCTAssertEqual(try cache.decode(key: "a", timeout: 1) { finish in
+            finish(7)
+            finish(8)
+        }, 7)
     }
 }

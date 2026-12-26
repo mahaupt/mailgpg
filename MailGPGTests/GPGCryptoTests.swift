@@ -159,9 +159,10 @@ final class GPGCryptoTests: XCTestCase {
         // Parse the multipart/signed MIME output and verify the signature is
         // cryptographically valid — catches bugs where sign() produces a correct
         // MIME structure but signs the wrong content or uses the wrong canonical form.
-        let (signedContent, sigData) = try XCTUnwrap(
-            extractForVerify(from: signedStr),
-            "Could not extract signed content and signature from MIME output")
+        let message = try XCTUnwrap(SignedMessage(try XCTUnwrap(signed)))
+        XCTAssertEqual(message.displayData, Data("Content-Type: text/plain\n\nHello, MailGPG!".utf8))
+        let signedContent = message.verificationData
+        let sigData = message.signature
 
         var verifyStatus: SecurityStatus?
         let verifySem = DispatchSemaphore(value: 0)
@@ -179,40 +180,43 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertEqual(signers[0].email, homedir.email)
     }
 
-    // MARK: - Helpers
+    func testSignedDisplayPreservesNestedAttachmentsAndLineEndings() throws {
+        for eol in ["\n", "\r\n"] {
+            let part = [
+                "Content-Type: multipart/mixed; boundary=outer-inner", "",
+                "--outer-inner", "Content-Type: text/plain", "", "Grüße --outer",
+                "--outer-inner", "Content-Type: text/plain; name=notes.txt",
+                "Content-Disposition: attachment; filename=notes.txt", "", "Keep this",
+                "--outer-inner--", ""
+            ].joined(separator: eol)
+            let raw = [
+                "Subject: boundary=wrong", "Content-Type: multipart/signed;",
+                " protocol=\"application/pgp-signature\"; boundary=outer", "",
+                "--outer", part, "--outer", "Content-Type: application/pgp-signature",
+                "", "signature", "--outer--"
+            ].joined(separator: eol)
+            let parsed = try XCTUnwrap(SignedMessage(Data(raw.utf8)))
+            XCTAssertEqual(parsed.displayData, Data(part.utf8))
+            XCTAssertEqual(parsed.signature, Data("signature".utf8))
+            XCTAssertEqual(parsed.verificationData, Data(part.replacingOccurrences(
+                of: eol, with: "\r\n").utf8))
+            XCTAssertNil(SignedMessage(Data(raw.dropLast(9).utf8)))
+        }
+    }
 
-    /// Parse a multipart/signed MIME message and return the signed content
-    /// (in CRLF canonical form, which is what sign() actually signs) and the
-    /// detached PGP signature armor. Returns nil if the structure can't be parsed.
-    private func extractForVerify(from mimeStr: String) -> (data: Data, sig: Data)? {
-        guard let b0 = mimeStr.range(of: "boundary=\""),
-              let b1 = mimeStr.range(of: "\"", range: b0.upperBound..<mimeStr.endIndex)
-        else { return nil }
-        let delim = "--" + mimeStr[b0.upperBound..<b1.lowerBound]
-
-        let parts = mimeStr.components(separatedBy: delim)
-        // parts[0]=preamble+headers, parts[1]=signed-content, parts[2]=sig-part, parts[3]="--"
-        guard parts.count >= 3 else { return nil }
-
-        // Strip the leading \n (after --BOUNDARY) and trailing \n (before --BOUNDARY)
-        var content = parts[1]
-        if content.hasPrefix("\n") { content.removeFirst() }
-        if content.hasSuffix("\n") { content.removeLast() }
-
-        // sign() canonicalises to CRLF before signing (RFC 3156 §5)
-        let crlf = content
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\n",   with: "\r\n")
-
-        let sigPart = parts[2]
-        guard let s0 = sigPart.range(of: "-----BEGIN PGP SIGNATURE-----"),
-              let s1 = sigPart.range(of: "-----END PGP SIGNATURE-----")
-        else { return nil }
-        let armor = String(sigPart[s0.lowerBound..<s1.upperBound])
-
-        guard let dataBytes = crlf.data(using: .utf8),
-              let sigBytes  = armor.data(using: .utf8) else { return nil }
-        return (dataBytes, sigBytes)
+    func testSignedLatin1RoundTrip() throws {
+        let entity = Data("Content-Type: text/plain; charset=iso-8859-1\n\n".utf8) + Data([0xe4, 0xff])
+        var wire: Data?
+        svc.sign(data: entity, signerKeyID: homedir.fingerprint) { wire = $0; XCTAssertNil($1) }
+        let message = try XCTUnwrap(SignedMessage(try XCTUnwrap(wire)))
+        XCTAssertEqual(message.displayData, entity)
+        var verified: Data?
+        svc.verify(data: message.verificationData, signature: message.signature) {
+            verified = $0
+            XCTAssertNil($1)
+        }
+        let status = try xpcDecode(SecurityStatus.self, from: XCTUnwrap(verified))
+        guard case .signed = status else { return XCTFail("Signature failed") }
     }
 
     // MARK: - Verify (detached signature)

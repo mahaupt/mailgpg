@@ -30,14 +30,12 @@ final class ComposeStateStore {
     }
 
     @MainActor
-    func acceptVerifiedRecipientKey(_ key: KeyInfo) {
+    func updatePin(for email: String, key: KeyInfo) {
         for state in states.values {
-            for email in key.allEmails {
-                let address = email.lowercased()
-                guard state.recipientKeys[address]?.fingerprint == key.fingerprint else { continue }
-                state.recipientKeys[address] = key
-                state.recipientKeyStatus[address] = .found
-            }
+            guard state.recipientKeys[email] != nil,
+                  state.recipientKeyStatus[email] != .loading else { continue }
+            state.recipientKeys[email] = key
+            state.recipientKeyStatus[email] = .found
         }
     }
 

@@ -253,39 +253,48 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(selectedForDomain?.fingerprint, newKey.fingerprint)
     }
 
-    func testRecipientKeyPinPolicyBlocksUnverifiedKeyChanges() {
-        let unverifiedKey = KeyInfo(
-            fingerprint: "AAAABBBBCCCCDDDD111122223333AAAABBBBCCCC",
-            keyID: "AAAABBBB",
-            email: "alice@example.com",
-            name: "Alice",
-            trustLevel: .unknown,
-            validity: .unknown,
-            hasSecretKey: false,
-            expiresAt: nil,
-            isRevoked: false)
+    func testTrustedKeyStillNeedsExplicitReplacementForMatchingAlias() {
+        let key = KeyInfo(
+            fingerprint: "ABC", keyID: "ABC", email: "alice@example.com",
+            emails: ["alice@example.com", "alias@example.com"], name: "Alice",
+            trustLevel: .ultimate, validity: .full, hasSecretKey: false,
+            expiresAt: nil, isRevoked: false)
+        XCTAssertTrue(key.trusted)
+        XCTAssertTrue(key.canEncryptTo("ALIAS@example.com"))
+        XCTAssertFalse(key.canEncryptTo("other@example.com"))
+        let pins = RecipientPins(values: ["alias@example.com": "DEF"])
+        XCTAssertThrowsError(try pins.validate(["alias@example.com": key.fingerprint]))
+    }
 
-        XCTAssertFalse(RecipientKeyPinPolicy.shouldBlock(pinnedFingerprint: nil, key: unverifiedKey))
-        XCTAssertFalse(RecipientKeyPinPolicy.shouldBlock(
-            pinnedFingerprint: "aaaabbbbccccdddd111122223333aaaabbbbcccc",
-            key: unverifiedKey))
-        XCTAssertTrue(RecipientKeyPinPolicy.shouldBlock(
-            pinnedFingerprint: "1111111111111111111111111111111122222222",
-            key: unverifiedKey))
+    func testPinChecksAreReadOnlyUntilEncryptionSucceeds() throws {
+        var pins = RecipientPins(values: [:])
+        let recipients = ["alice@example.com": "abc"]
+        try pins.validate(recipients)
+        XCTAssertTrue(pins.values.isEmpty)
+        try pins.recordSuccessfulEncryption(recipients)
+        XCTAssertEqual(pins.values["alice@example.com"], "ABC")
+        XCTAssertNoThrow(try pins.validate(recipients))
+        XCTAssertThrowsError(try pins.validate(["alice@example.com": "DEF"]))
+    }
 
-        let verifiedKey = KeyInfo(
-            fingerprint: unverifiedKey.fingerprint,
-            keyID: unverifiedKey.keyID,
-            email: unverifiedKey.email,
-            name: unverifiedKey.name,
-            trustLevel: .unknown,
-            validity: .full,
-            hasSecretKey: false,
-            expiresAt: nil,
-            isRevoked: false)
-        XCTAssertFalse(RecipientKeyPinPolicy.shouldBlock(
-            pinnedFingerprint: "1111111111111111111111111111111122222222",
-            key: verifiedKey))
+    func testConcurrentFirstUseRejectsEntireStaleResult() throws {
+        var pins = RecipientPins(values: [:])
+        let pending = ["alice@example.com": "A", "bob@example.com": "B"]
+        try pins.validate(pending)
+        try pins.recordSuccessfulEncryption(["alice@example.com": "C"])
+        XCTAssertThrowsError(try pins.recordSuccessfulEncryption(pending))
+        XCTAssertEqual(pins.values, ["alice@example.com": "C"])
+    }
+
+    func testReplacementIsAddressSpecificAndInvalidatesStaleWindows() throws {
+        let original = ["alice@example.com": "A", "alias@example.com": "A"]
+        var pins = RecipientPins(values: original)
+        try pins.replace(for: "alice@example.com", expected: "A", with: "B")
+        XCTAssertEqual(pins.values["alias@example.com"], "A")
+        XCTAssertThrowsError(try pins.validate(original))
+        XCTAssertThrowsError(try pins.recordSuccessfulEncryption(original))
+        XCTAssertThrowsError(try pins.replace(for: "alice@example.com", expected: "A", with: "C"))
+        XCTAssertEqual(pins.values["alice@example.com"], "B")
     }
 
     func testSelectSigningKey_matchesSecondaryUIDWithoutDefault() {

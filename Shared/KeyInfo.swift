@@ -34,6 +34,11 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         return allEmails.contains { $0.lowercased() == normalized }
     }
 
+    func canEncryptTo(_ address: String) -> Bool {
+        !fingerprint.isEmpty && !isRevoked && (expiresAt.map { $0 > Date() } ?? true)
+            && matches(email: address)
+    }
+
     /// Human-readable name from the key's User ID packet.
     let name: String
 
@@ -150,11 +155,34 @@ struct KeyInfo: Codable, Identifiable, Equatable {
     }
 }
 
-enum RecipientKeyPinPolicy {
-    static func shouldBlock(pinnedFingerprint: String?, key: KeyInfo) -> Bool {
-        guard let pinnedFingerprint else { return false }
-        let pinned = pinnedFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let current = key.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return !key.trusted && !pinned.isEmpty && pinned != current
+/// Address keys are normalized by MEEmailAddress.bareAddress or the key detail view.
+struct RecipientPins {
+    private(set) var values: [String: String]
+
+    func validate(_ recipients: [String: String]) throws {
+        for (email, fingerprint) in recipients {
+            if let pinned = values[email], pinned != fingerprint.uppercased() {
+                throw NSError(domain: "com.mahaupt.mailgpg", code: 5, userInfo: [
+                    NSLocalizedDescriptionKey: "The public key for \(email) has changed. Confirm the new fingerprint through another channel, then replace the pin in Manage Keys."
+                ])
+            }
+        }
+    }
+
+    mutating func recordSuccessfulEncryption(_ recipients: [String: String]) throws {
+        // Another window may have pinned a different key while GPG was running.
+        try validate(recipients)
+        for (email, fingerprint) in recipients {
+            values[email] = fingerprint.uppercased()
+        }
+    }
+
+    mutating func replace(for email: String, expected: String, with fingerprint: String) throws {
+        guard values[email] == expected else {
+            throw NSError(domain: "com.mahaupt.mailgpg", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "The saved fingerprint changed. Review it again before replacing it."
+            ])
+        }
+        values[email] = fingerprint.uppercased()
     }
 }

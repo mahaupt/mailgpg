@@ -294,15 +294,33 @@ actor GPGService {
 
     private static let pinnedKeysDefault = "pinnedKeys"
 
-    func pinnedFingerprint(for email: String) -> String? {
-        let map = Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]
-        return map?[email.lowercased()]
+    private var recipientPins: RecipientPins {
+        let values = Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]
+        return RecipientPins(values: values ?? [:])
     }
 
-    func pin(fingerprint: String, for email: String) {
-        var map = (Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]) ?? [:]
-        map[email.lowercased()] = fingerprint.uppercased()
-        Self.defaults?.set(map, forKey: Self.pinnedKeysDefault)
+    func pinnedFingerprint(for email: String) -> String? {
+        recipientPins.values[email.lowercased()]
+    }
+
+    func validatePins(_ recipients: [String: String]) throws {
+        try recipientPins.validate(recipients)
+    }
+
+    // Keep each read/check/write synchronous inside this actor.
+    func recordSuccessfulEncryption(_ recipients: [String: String]) throws {
+        var pins = recipientPins
+        let previous = pins.values
+        try pins.recordSuccessfulEncryption(recipients)
+        if previous != pins.values {
+            Self.defaults?.set(pins.values, forKey: Self.pinnedKeysDefault)
+        }
+    }
+
+    func replacePin(for email: String, expected: String, with fingerprint: String) throws {
+        var pins = recipientPins
+        try pins.replace(for: email, expected: expected, with: fingerprint)
+        Self.defaults?.set(pins.values, forKey: Self.pinnedKeysDefault)
     }
 
     func getDefaultSigningKey() -> String? {

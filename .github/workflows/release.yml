@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     name: Build, Sign & Notarize
-    runs-on: macos-15
+    runs-on: xcode-27
     permissions:
       contents: write
 
@@ -17,8 +17,10 @@ jobs:
         uses: actions/checkout@v4
 
       # ── Xcode ────────────────────────────────────────────────────────────────
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_16.app
+      - name: Select Xcode 27.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          xcodebuild -version
 
       # ── Signing certificate ──────────────────────────────────────────────────
       # Imports the Developer ID Application certificate from the base64-encoded

@@ -1,7 +1,15 @@
 import Foundation
 
+// The host target defaults to MainActor. Cache callbacks run on XPC queues.
+// Swift 6.2 introduced both default isolation and SendableMetatype.
+#if compiler(>=6.2)
+nonisolated private protocol CacheIsolation: SendableMetatype {}
+#else
+private protocol CacheIsolation {}
+#endif
+
 /// MailKit waits synchronously, but XPC replies can arrive after Mail's deadline.
-nonisolated final class DecodeCache<Value>: @unchecked Sendable {
+final class DecodeCache<Value>: CacheIsolation, @unchecked Sendable {
     private final class Request: @unchecked Sendable {
         var groupDone = false
         let group = DispatchGroup()

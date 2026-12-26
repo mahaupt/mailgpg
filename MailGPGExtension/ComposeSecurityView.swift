@@ -29,6 +29,16 @@ final class ComposeStateStore {
         states.removeValue(forKey: sessionID)
     }
 
+    @MainActor
+    func updatePin(for email: String, key: KeyInfo) {
+        for state in states.values {
+            guard state.recipientKeys[email] != nil,
+                  state.recipientKeyStatus[email] != .loading else { continue }
+            state.recipientKeys[email] = key
+            state.recipientKeyStatus[email] = .found
+        }
+    }
+
     /// Best-effort: returns the state for the only active session, or nil if ambiguous.
     var singleActiveState: ComposeSessionState? {
         states.count == 1 ? states.values.first : nil
@@ -56,6 +66,7 @@ final class ComposeSessionState: ObservableObject {
 enum RecipientKeyStatus: Equatable {
     case found
     case notFound
+    case keyChanged
     case loading
 }
 
@@ -108,7 +119,7 @@ struct ComposeSecurityView: View {
                         Text(state.canEncrypt ? "Encryption available" : "Encryption unavailable")
                             .font(.callout)
                         if !state.canEncrypt && !state.recipientKeyStatus.isEmpty {
-                            Text("Some recipients are missing a public key.")
+                            Text("Some recipients are missing a key or need a key change verified.")
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
                         }
@@ -135,7 +146,10 @@ struct ComposeSecurityView: View {
                             state.recipientKeyStatus.sorted(by: { $0.key < $1.key }),
                             id: \.key
                         ) { email, keyStatus in
-                            RecipientRow(email: email, status: keyStatus)
+                            RecipientRow(
+                                email: email,
+                                status: keyStatus,
+                                key: state.recipientKeys[email])
                         }
                     }
                 }
@@ -190,6 +204,7 @@ struct ComposeSecurityView: View {
 private struct RecipientRow: View {
     let email: String
     let status: RecipientKeyStatus
+    let key: KeyInfo?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -210,6 +225,10 @@ private struct RecipientRow: View {
             Image(systemName: "key.fill")
                 .font(.caption)
                 .foregroundStyle(.green)
+        case .keyChanged:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
         case .notFound:
             Image(systemName: "key.slash")
                 .font(.caption)
@@ -227,6 +246,17 @@ private struct RecipientRow: View {
             Text("Key found")
                 .font(.caption2)
                 .foregroundStyle(.green)
+        case .keyChanged:
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(key?.keyID ?? "changed")
+                    .font(.caption2)
+                    .monospaced()
+                    .textSelection(.enabled)
+                    .foregroundStyle(.red)
+                Text("key changed")
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
         case .notFound:
             Text("No key")
                 .font(.caption2)

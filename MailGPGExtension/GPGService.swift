@@ -290,6 +290,39 @@ actor GPGService {
 
     private static let defaults = UserDefaults(suiteName: "group.com.mahaupt.mailgpg")
 
+    // MARK: - Pinned recipient keys (trust on first use)
+
+    private static let pinnedKeysDefault = "pinnedKeys"
+
+    private var recipientPins: RecipientPins {
+        let values = Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]
+        return RecipientPins(values: values ?? [:])
+    }
+
+    func pinnedFingerprint(for email: String) -> String? {
+        recipientPins.values[email.lowercased()]
+    }
+
+    func validatePins(_ recipients: [String: String]) throws {
+        try recipientPins.validate(recipients)
+    }
+
+    // Keep each read/check/write synchronous inside this actor.
+    func recordSuccessfulEncryption(_ recipients: [String: String]) throws {
+        var pins = recipientPins
+        let previous = pins.values
+        try pins.recordSuccessfulEncryption(recipients)
+        if previous != pins.values {
+            Self.defaults?.set(pins.values, forKey: Self.pinnedKeysDefault)
+        }
+    }
+
+    func replacePin(for email: String, expected: String, with fingerprint: String) throws {
+        var pins = recipientPins
+        try pins.replace(for: email, expected: expected, with: fingerprint)
+        Self.defaults?.set(pins.values, forKey: Self.pinnedKeysDefault)
+    }
+
     func getDefaultSigningKey() -> String? {
         Self.defaults?.string(forKey: "defaultSigningKeyFingerprint")
     }

@@ -15,6 +15,8 @@ struct KeyDetailView: View {
     @State private var isLsigning = false
     @State private var isVerified: Bool
     @State private var isDeleting = false
+    @State private var changedPins: [String: String] = [:]
+    @State private var confirmingEmail: String?
     @State private var showDeleteConfirm = false
     @State private var errorMessage: String? = nil
 
@@ -98,6 +100,30 @@ struct KeyDetailView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if !changedPins.isEmpty {
+                Section("Recipient key changes") {
+                    ForEach(changedPins.keys.sorted(), id: \.self) { email in
+                        if let previous = changedPins[email] {
+                            VStack(alignment: .leading) {
+                                Text(email).bold()
+                                Text("Saved: \(formattedFingerprint(previous))")
+                                Text("New: \(formattedFingerprint(key.fingerprint))")
+                                if confirmingEmail == email {
+                                    Text("Confirm the new fingerprint with this recipient through another channel first.")
+                                    Button("I verified this address — replace pin") {
+                                        replacePin(for: email, previous: previous)
+                                    }
+                                    Button("Cancel") { confirmingEmail = nil }
+                                } else {
+                                    Button("Replace pin…") { confirmingEmail = email }
+                                }
+                            }
+                            .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+
             Section("Owner Trust") {
                 Picker("Owner Trust", selection: $selectedTrust) {
                     ForEach(TrustLevel.allCases, id: \.self) { level in
@@ -146,6 +172,7 @@ struct KeyDetailView: View {
             }
         }
         .navigationTitle(key.name.isEmpty ? key.email : key.name)
+        .task(id: key.fingerprint) { await loadChangedPins() }
         .confirmationDialog(
             "Delete Key",
             isPresented: $showDeleteConfirm,
@@ -163,6 +190,32 @@ struct KeyDetailView: View {
     }
 
     // MARK: - Actions
+
+    private func loadChangedPins() async {
+        changedPins = [:]
+        guard !key.isRevoked, key.expiresAt.map({ $0 > Date() }) ?? true else { return }
+        for email in key.allEmails.map({ $0.lowercased() }) {
+            if let saved = await GPGService.shared.pinnedFingerprint(for: email),
+               saved != key.fingerprint.uppercased() {
+                changedPins[email] = saved
+            }
+        }
+    }
+
+    private func replacePin(for email: String, previous: String) {
+        confirmingEmail = nil
+        errorMessage = nil
+        Task {
+            do {
+                try await GPGService.shared.replacePin(for: email, expected: previous, with: key.fingerprint)
+                ComposeStateStore.shared.updatePin(for: email, key: key)
+                MessageSecurityHandler.shared.clearUUIDCache()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            await loadChangedPins()
+        }
+    }
 
     private func lsignKey() {
         isLsigning = true

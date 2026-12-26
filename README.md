@@ -49,6 +49,7 @@ If you do not have a private key yet, create one with GnuPG:
 - **Decrypt** incoming encrypted emails inline in Mail
 - **Verify** signatures on incoming signed emails
 - **Key lookup** — automatically fetches missing public keys from keyservers when encryption is enabled
+- **Recipient key pinning** — saves each address’s fingerprint after successful encryption. To change it, open the new key in Manage Keys, verify the fingerprint with the recipient through another channel, and choose **Replace pin** for that address. Changing GPG trust alone leaves pins unchanged.
 - **Key management** — import, delete, set trust levels, manage public and private keys
 - Per-compose controls via a panel in the Mail compose window
 

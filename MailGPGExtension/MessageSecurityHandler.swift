@@ -189,16 +189,22 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             completionHandler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
             return
         }
-        let senderEmail  = message.fromAddress.bareAddress
-        let state = sessionState(for: message)
-        let fingerprints = state?.recipientKeys.values.map(\.fingerprint) ?? []
 
-        // Check if encryption is requested but some recipients are missing keys.
+        let senderEmail = message.fromAddress.bareAddress
+        let state = sessionState(for: message)
+        let allRecipients = message.toAddresses + message.ccAddresses + message.bccAddresses
+        let addresses = Set(allRecipients.map(\.bareAddress))
+        var recipients: [String: String] = [:]
         if shouldEncrypt {
-            let allRecipients = message.toAddresses + message.ccAddresses + message.bccAddresses
-            let missingEmails = allRecipients
-                .map { $0.bareAddress }
-                .filter { state?.recipientKeyStatus[$0] == .notFound }
+            // Exclude stale entries for recipients removed from To, Cc or Bcc.
+            for email in addresses {
+                if let key = state?.recipientKeys[email], key.canEncryptTo(email) {
+                    recipients[email] = key.fingerprint
+                }
+            }
+            let missingEmails = addresses.filter {
+                recipients[$0] == nil && state?.recipientKeyStatus[$0] != .loading
+            }
             let loadingEmails = allRecipients
                 .map { $0.bareAddress }
                 .filter { state?.recipientKeyStatus[$0] == .loading }
@@ -250,7 +256,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 // decryptable. Without this, Mail's indexer calls decodedMessage on
                 // the sent message, decryption fails, and the error triggers a KVO
                 // re-entrancy crash in Mail.app.
-                var encryptFingerprints = fingerprints
+                var encryptFingerprints = Array(recipients.values)
                 if shouldEncrypt, let sk = signerKey {
                     encryptFingerprints.append(sk.fingerprint)
                     log.info("encode: added sender key to encryption recipients")
@@ -265,6 +271,10 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     return
                 }
 
+                // Compose annotations may predate a pin change in another window.
+                if shouldEncrypt {
+                    try await GPGService.shared.validatePins(recipients)
+                }
                 let encodeCacheKey = messageUUID.map {
                     Self.encodeCacheKey(
                         messageUUID: $0,
@@ -315,7 +325,9 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     log.info("encode: encrypt succeeded")
                 }
 
-                log.info("encode: encoded \(encodedData.rawData.count) bytes")
+                if shouldEncrypt {
+                    try await GPGService.shared.recordSuccessfulEncryption(recipients)
+                }
 
                 let encodeResult = MEMessageEncodingResult(encodedMessage: encodedData, signingError: nil, encryptionError: nil)
 

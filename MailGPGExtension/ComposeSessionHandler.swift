@@ -44,7 +44,7 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
         var annotations: [MEEmailAddress: MEAddressAnnotation] = [:]
         var keyStatus: [String: RecipientKeyStatus] = [:]
         var recipientKeys: [String: KeyInfo] = [:]
-        let localKeysByEmail: [String: KeyInfo]
+        var localKeys: [KeyInfo]?
 
         // Mark all as loading immediately so the UI shows spinners right away.
         for address in addresses {
@@ -53,16 +53,9 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
         }
         await MainActor.run { state.recipientKeyStatus = keyStatus }
 
-        if shouldEncrypt {
-            localKeysByEmail = [:]
-        } else {
+        if !shouldEncrypt {
             do {
-                localKeysByEmail = Dictionary(
-                    try await GPGService.shared.listPublicKeys()
-                        .filter { !$0.isRevoked && ($0.expiresAt.map { $0 > Date() } ?? true) }
-                        .flatMap { key in key.allEmails.map { ($0.lowercased(), key) } },
-                    uniquingKeysWith: { first, _ in first }
-                )
+                localKeys = try await GPGService.shared.listPublicKeys()
             } catch {
                 for address in addresses {
                     let email = address.bareAddress
@@ -82,14 +75,34 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
         for address in addresses {
             let email = address.bareAddress
             do {
-                let key = shouldEncrypt
+                let pinned = await GPGService.shared.pinnedFingerprint(for: email)
+                var key = shouldEncrypt
                     ? try await GPGService.shared.lookupKey(email: email)
-                    : localKeysByEmail[email]
+                    : localKeys?.first { $0.canEncryptTo(email) }
 
-                if let key {
-                    keyStatus[email] = .found
-                    recipientKeys[email] = key
-                    annotations[address] = .success(withLocalizedDescription: "Key: \(key.keyID)")
+                // GPG may return the old key first after an approved rotation.
+                if let pinned, key?.fingerprint.uppercased() != pinned {
+                    if localKeys == nil {
+                        localKeys = try await GPGService.shared.listPublicKeys()
+                    }
+                    if let preferred = localKeys?.first(where: {
+                        $0.fingerprint.uppercased() == pinned && $0.canEncryptTo(email)
+                    }) {
+                        key = preferred
+                    }
+                }
+
+                if let key, key.canEncryptTo(email) {
+                    if let pinned, pinned != key.fingerprint.uppercased() {
+                        keyStatus[email] = .keyChanged
+                        recipientKeys[email] = key
+                        annotations[address] = .warning(withLocalizedDescription:
+                            "Key changed (was \(String(pinned.suffix(8))), now \(key.keyID))")
+                    } else {
+                        keyStatus[email] = .found
+                        recipientKeys[email] = key
+                        annotations[address] = .success(withLocalizedDescription: "Key: \(key.keyID)")
+                    }
                 } else {
                     keyStatus[email] = .notFound
                     let message = shouldEncrypt ? "No public key" : "No local public key"

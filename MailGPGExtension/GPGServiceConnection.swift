@@ -48,7 +48,7 @@ final class GPGServiceConnection {
 
     /// Returns a proxy object the caller can cast to `GPGXPCProtocol` and call methods on.
     /// Throws `GPGXPCError.hostAppNotRunning` if no connection is available.
-    func proxy() throws -> GPGXPCProtocol {
+    func proxy(onError: ((Error) -> Void)? = nil) throws -> GPGXPCProtocol {
         if connection == nil { connect() }
 
         guard let conn = connection else {
@@ -60,6 +60,7 @@ final class GPGServiceConnection {
         // Any XPC error that occurs mid-call is delivered to the error handler,
         // which we route into our availability tracking.
         let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] error in
+            onError?(error)
             let nsError = error as NSError
             print("[GPGServiceConnection] Remote error (domain=\(nsError.domain) code=\(nsError.code))")
             self?.handleInvalidation()

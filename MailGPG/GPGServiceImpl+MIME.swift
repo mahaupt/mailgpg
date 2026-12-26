@@ -172,22 +172,19 @@ extension GPGServiceImpl {
     /// Build the first MIME body part for a multipart/signed message — the content
     /// that gets signed with `gpg --detach-sign`. RFC 3156 §5: the signature covers
     /// the complete first MIME part (headers + blank line + body), not just the body.
-    func buildSignedPart(rawHeaders: String, body: Data) -> String {
+    func buildSignedPart(rawHeaders: String, body: Data) -> Data {
         let eol = lineEnding(in: rawHeaders)
         let origCT  = foldedHeaderValue("content-type", in: rawHeaders)
                    ?? "text/plain; charset=utf-8"
         let origCTE = foldedHeaderValue("content-transfer-encoding", in: rawHeaders)
-        let bodyStr = String(data: body, encoding: .utf8) ?? ""
-
         var part = "Content-Type: \(origCT)" + eol
         if let cte = origCTE {
             part += "Content-Transfer-Encoding: \(cte)" + eol
         }
-        part += eol + bodyStr
-        return part
+        return Data((part + eol).utf8) + body
     }
 
-    func buildSignedMessage(original: Data, signedPart: String, signature: Data) -> Data {
+    func buildSignedMessage(original: Data, signedPart: Data, signature: Data) -> Data {
         let boundary = "MailGPGSig_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         let (rawHeaders, _) = splitMessage(original)
 
@@ -222,19 +219,17 @@ extension GPGServiceImpl {
         // Assemble the full RFC 2822 message: updated headers + blank line + MIME body.
         // The signedPart is placed byte-for-byte as the first MIME part — this is the
         // exact content the detached signature was computed over.
-        let mime = headers + eol +
-            eol +
-            "--\(boundary)" + eol +
-            signedPart + eol +
-            "--\(boundary)" + eol +
+        var mime = Data((headers + eol + eol + "--\(boundary)" + eol).utf8)
+        mime.append(signedPart)
+        let trailer = eol + "--\(boundary)" + eol +
             "Content-Type: application/pgp-signature; name=\"signature.asc\"" + eol +
             "Content-Disposition: attachment; filename=\"signature.asc\"" + eol +
             eol +
             sigStr + eol +
             "--\(boundary)--" + eol
 
-        log.info("buildSignedMessage: eol=\(eol == "\r\n" ? "CRLF" : "LF") signedPartLen=\(signedPart.count) sigLen=\(signature.count) totalLen=\(mime.count)")
-        return mime.data(using: .utf8) ?? Data()
+        mime.append(contentsOf: trailer.utf8)
+        return mime
     }
 
     /// Wrap original message in a PGP/MIME multipart/encrypted envelope.

@@ -14,11 +14,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     /// Encoding is keyed by Mail's UUID and effective inputs; decoding is keyed
     /// by exact message content so attacker-controlled headers cannot alias it.
     private var encodeCache: [String: MEMessageEncodingResult] = [:]
-    private var decodeCache: [String: MEDecodedMessage] = [:]
-    private var notOursCache: Set<String> = []
-    /// Serializes access to all caches. Mail calls decodedMessage() from multiple
-    /// threads concurrently — without a lock they all miss the cache and start
-    /// parallel GPG decrypts of the same 17 MB message.
+    private let decodeCache = DecodeCache<MEDecodedMessage>()
     private let cacheLock = NSLock()
 
     private nonisolated static func contentKey(_ data: Data) -> String {
@@ -41,35 +37,10 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         cacheLock.unlock()
     }
 
-    private func cachedDecodedMessage(for key: String) -> MEDecodedMessage? {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return decodeCache[key]
-    }
-
-    private func storeDecodedMessage(_ decoded: MEDecodedMessage, for key: String) {
-        cacheLock.lock()
-        decodeCache[key] = decoded
-        cacheLock.unlock()
-    }
-
-    private func isCachedNotMailGPGContent(for key: String) -> Bool {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return notOursCache.contains(key)
-    }
-
-    private func storeNotMailGPGContent(for key: String) {
-        cacheLock.lock()
-        notOursCache.insert(key)
-        cacheLock.unlock()
-    }
-
     func clearUUIDCache() {
         cacheLock.lock()
         encodeCache.removeAll()
         decodeCache.removeAll()
-        notOursCache.removeAll()
         cacheLock.unlock()
     }
 
@@ -346,7 +317,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     : .signed(signers: signers)
                 if let decoded = Self.makeDecodedMessage(data: body, status: status,
                                                          wasEncrypted: shouldEncrypt) {
-                    self.storeDecodedMessage(decoded, for: Self.contentKey(encodedData.rawData))
+                    self.decodeCache.store(decoded, for: Self.contentKey(encodedData.rawData))
                 }
 
                 log.info("encode: calling completionHandler with \(encodedData.rawData.count) bytes")
@@ -508,17 +479,6 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     }
 
     func decodedMessage(forMessageData data: Data) -> MEDecodedMessage? {
-        let cacheKey = Self.contentKey(data)
-
-        if let cached = cachedDecodedMessage(for: cacheKey) {
-            log.debug("decodedMessage: cache hit (\(data.count) bytes)")
-            return cached
-        }
-        if isCachedNotMailGPGContent(for: cacheKey) {
-            log.debug("decodedMessage: negative cache hit (\(data.count) bytes)")
-            return nil
-        }
-
         // Quick pre-check: only process messages that look like PGP content.
         // Returning nil for everything else tells Mail "not my message" and avoids:
         //   - unnecessary XPC round-trips for plaintext mail
@@ -528,7 +488,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         // headers added by Gmail, Exchange, etc. (DKIM, ARC, Received, ...) can
         // push Content-Type well past 4 KB.
         let headerData = Data(Self.headerBlock(in: data))
-        let preview = (String(data: headerData, encoding: .utf8) ?? "").lowercased()
+        let preview = String(decoding: headerData, as: UTF8.self).lowercased()
         // For inline PGP (e.g. Mailvelope), the PGP block is in the body, not the headers.
         // Check for ASCII armor markers as bytes so normal large messages do not
         // pay the cost of converting the whole body to a Swift String.
@@ -543,93 +503,69 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
         log.debug("decodedMessage: \(data.count) bytes — encrypted=\(isEncrypted) signed=\(isSigned)")
 
-        guard isEncrypted || isSigned else {
-            log.debug("decodedMessage: not encrypted or signed — returning nil")
-            storeNotMailGPGContent(for: cacheKey)
+        guard isEncrypted || isSigned else { return nil }
+        do {
+            // Decryption may involve an interactive passphrase prompt.
+            return try decodeCache.decode(key: Self.contentKey(data), timeout: isEncrypted ? 60 : 5) { finish in
+                Task.detached {
+                    if isEncrypted {
+                        await Self.decrypt(data, finish: finish)
+                    } else {
+                        await Self.verify(data, finish: finish)
+                    }
+                }
+            }
+        } catch {
+            log.error("MailKit decode timed out; a late result can still be cached")
             return nil
         }
+    }
 
-        // MailKit requires this method to be synchronous, but our GPG calls are async.
-        // We bridge with a DispatchSemaphore: a detached Task does the async work on its
-        // own thread, signals when done, and the calling thread waits.
-        // Using Task.detached avoids blocking a thread the cooperative executor might need.
-        var result: MEDecodedMessage? = nil
-        let semaphore = DispatchSemaphore(value: 0)
-
-        if isSigned && !isEncrypted {
-            // Signed-only: extract the signed data and detached signature,
-            // then call gpg --verify to check the signature.
-            Task.detached {
-                do {
-                    let (signedData, signatureData) = Self.extractSignedParts(from: data)
-                    guard let signedData, let signatureData else {
-                        log.error("decodedMessage: could not extract signed parts from multipart/signed")
-                        semaphore.signal()
-                        return
-                    }
-                    log.debug("decodedMessage: verifying signature (\(signedData.count) data bytes, \(signatureData.count) sig bytes)")
-                    let rawStatus = try await GPGService.shared.verify(data: signedData, signature: signatureData)
-                    log.debug("decodedMessage: verify completed")
-                    let status = rawStatus.checkingSenderIdentity(from: Self.senderEmail(in: data))
-                    result = Self.makeDecodedMessage(data: data, status: status)
-                } catch let error as NSError {
-                    Self.logNSError(error, prefix: "decodedMessage: verify error")
-                    switch GPGXPCError(nsError: error) {
-                    case .gpgFailed:
-                        result = Self.makeDecodedMessage(
-                            data: data,
-                            status: .signatureInvalid(reason: error.localizedDescription))
-                    default:
-                        result = nil
-                    }
-                }
-                semaphore.signal()
+    private static func verify(_ data: Data, finish: @escaping (MEDecodedMessage?) -> Void) async {
+        guard let message = SignedMessage(data) else { finish(nil); return }
+        let sender = senderEmail(in: data)
+        await GPGService.shared.verify(message) { reply in
+            let status: SecurityStatus
+            switch reply {
+            case .success(let raw):
+                status = raw.checkingSenderIdentity(from: sender)
+            case .failure(let error):
+                Self.logNSError(error as NSError, prefix: "decodedMessage: verify error")
+                guard GPGXPCError(nsError: error) == .gpgFailed else { finish(nil); return }
+                status = .signatureInvalid(reason: error.localizedDescription)
             }
-        } else {
-            // Encrypted (possibly also signed): decrypt.
-            Task.detached {
-                do {
-                    let (plaintext, rawStatus) = try await GPGService.shared.decrypt(data: data)
-                    log.debug("decodedMessage: decrypt succeeded")
-                    let status = rawStatus.checkingSenderIdentity(from: Self.senderEmail(in: data))
-                    // Check for protected subject (RFC 3156 / Memory Hole):
-                    // if the outer subject is a placeholder like "..." and the
-                    // decrypted message has a real subject, show it via banner.
-                    let outerSubject = Self.headerValue("subject", in: data)
-                    let innerSubject = Self.headerValue("subject", in: plaintext)
-                    let banner: MEDecodedMessageBanner?
-                    if let inner = innerSubject,
-                       let outer = outerSubject,
-                       outer == "..." && inner != outer {
-                        banner = MEDecodedMessageBanner(
-                            title: "🔒 Subject: \(Self.decodeMIMEWords(inner))",
-                            primaryActionTitle: "",
-                            dismissable: false)
-                    } else {
-                        banner = nil
-                    }
-                    result = Self.makeDecodedMessage(data: plaintext, status: status, wasEncrypted: true, banner: banner)
-                } catch let error as NSError {
-                    Self.logNSError(error, prefix: "decodedMessage: decrypt error")
-                    // Return nil so Mail shows the raw message instead of crashing.
-                    // Returning a MEDecodedMessage with the original encrypted data
-                    // causes Mail's indexer to loop and trigger a KVO re-entrancy crash.
-                    result = nil
+            // Keep the detached signature out of Mail's attachment index (#20).
+            finish(Self.makeDecodedMessage(data: message.displayData, status: status))
+        }
+    }
+
+    private static func decrypt(_ data: Data, finish: @escaping (MEDecodedMessage?) -> Void) async {
+        await GPGService.shared.decrypt(data: data) { reply in
+            do {
+                let (plaintext, rawStatus) = try reply.get()
+                let status = rawStatus.checkingSenderIdentity(from: Self.senderEmail(in: data))
+                // Check for protected subject (RFC 3156 / Memory Hole):
+                // if the outer subject is a placeholder like "..." and the
+                // decrypted message has a real subject, show it via banner.
+                let outerSubject = Self.headerValue("subject", in: data)
+                let innerSubject = Self.headerValue("subject", in: plaintext)
+                let banner: MEDecodedMessageBanner?
+                if let inner = innerSubject,
+                   let outer = outerSubject,
+                   outer == "..." && inner != outer {
+                    banner = MEDecodedMessageBanner(
+                        title: "🔒 Subject: \(Self.decodeMIMEWords(inner))",
+                        primaryActionTitle: "",
+                        dismissable: false)
+                } else {
+                    banner = nil
                 }
-                semaphore.signal()
+                finish(Self.makeDecodedMessage(data: plaintext, status: status, wasEncrypted: true, banner: banner))
+            } catch {
+                Self.logNSError(error as NSError, prefix: "decodedMessage: decrypt error")
+                finish(nil)
             }
         }
-
-        semaphore.wait()
-
-        // Cache the decoded result so subsequent calls (Mail's indexer often
-        // calls decodedMessage 10+ times for the same message) return instantly.
-        if let decoded = result {
-            storeDecodedMessage(decoded, for: cacheKey)
-            log.debug("decodedMessage: cached result")
-        }
-
-        return result
     }
 
     /// - Parameter wasEncrypted: `true` when returning decrypted plaintext,
@@ -663,91 +599,6 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             return MEDecodedMessage(data: data, securityInformation: securityInfo, context: context, banner: banner)
         }
         return MEDecodedMessage(data: data, securityInformation: securityInfo, context: context)
-    }
-
-    // MARK: - Multipart/signed parser
-
-    /// Extract the signed data (first MIME part) and detached PGP signature
-    /// (second MIME part) from a multipart/signed message.
-    ///
-    /// RFC 3156 §5: the first part is the signed content (must be passed to
-    /// gpg --verify byte-for-byte), and the second part is the detached signature.
-    private nonisolated static func extractSignedParts(from data: Data) -> (signedData: Data?, signature: Data?) {
-        guard let str = String(data: data, encoding: .utf8) else { return (nil, nil) }
-
-        // Find the boundary from the Content-Type header.
-        var boundary: String? = nil
-        if let s = str.range(of: "boundary=\""),
-           let e = str.range(of: "\"", range: s.upperBound..<str.endIndex) {
-            boundary = String(str[s.upperBound..<e.lowerBound])
-        } else if let s = str.range(of: "boundary=") {
-            let rest = String(str[s.upperBound...])
-            let end = rest.firstIndex(where: { ";,\r\n \t".contains($0) })
-            boundary = end.map { String(rest[..<$0]) } ?? rest
-        }
-
-        guard let b = boundary else {
-            log.error("extractSignedParts: no boundary found")
-            return (nil, nil)
-        }
-
-        let delim = "--" + b
-        let parts = str.components(separatedBy: delim)
-        // parts: [preamble, signed-part, signature-part, epilogue (after --boundary--)]
-        guard parts.count >= 3 else {
-            log.error("extractSignedParts: expected ≥3 parts, got \(parts.count)")
-            return (nil, nil)
-        }
-
-        // The signed data is the COMPLETE first MIME part including its headers,
-        // but NOT including the boundary lines. gpg --verify needs the exact bytes
-        // that were signed.
-        let signedPart = parts[1]
-        // Strip the leading line break after the boundary delimiter.
-        let signedContent: String
-        if signedPart.hasPrefix("\r\n") {
-            signedContent = String(signedPart.dropFirst(2))
-        } else if signedPart.hasPrefix("\n") {
-            signedContent = String(signedPart.dropFirst(1))
-        } else {
-            signedContent = signedPart
-        }
-        // Strip the trailing line break before the next boundary delimiter.
-        let trimmedSigned: String
-        if signedContent.hasSuffix("\r\n") {
-            trimmedSigned = String(signedContent.dropLast(2))
-        } else if signedContent.hasSuffix("\n") {
-            trimmedSigned = String(signedContent.dropLast(1))
-        } else {
-            trimmedSigned = signedContent
-        }
-
-        // The signature part: extract just the PGP signature block.
-        let sigPart = parts[2]
-        var sigBody: String? = nil
-        // Skip part headers — find the blank line separating headers from body.
-        for sep in ["\r\n\r\n", "\n\n"] {
-            if let bodyStart = sigPart.range(of: sep) {
-                sigBody = String(sigPart[bodyStart.upperBound...])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                break
-            }
-        }
-
-        guard let sigContent = sigBody, !sigContent.isEmpty else {
-            log.error("extractSignedParts: could not extract signature body")
-            return (nil, nil)
-        }
-
-        // Normalize to CRLF before verification. We sign the CRLF canonical form
-        // (RFC 3156 §5), but locally stored messages often use LF. Normalizing
-        // here ensures our own verify call uses the same bytes the signature
-        // was computed over.
-        let crlfSigned = trimmedSigned
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\n", with: "\r\n")
-        log.debug("extractSignedParts: signed=\(crlfSigned.count) chars (CRLF), sig=\(sigContent.count) chars")
-        return (crlfSigned.data(using: .utf8), sigContent.data(using: .utf8))
     }
 
     // MARK: - UI

@@ -156,40 +156,35 @@ actor GPGService {
 
     // MARK: - Incoming
 
-    func decrypt(data: Data) async throws -> (plaintext: Data, status: SecurityStatus) {
-        let proxy = try connection.proxy()
-        return try await withCheckedThrowingContinuation { continuation in
-            proxy.decrypt(data: data) { plaintextData, statusJSON, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                // Both values must be present on success.
-                guard let plaintextData, let statusJSON else {
-                    continuation.resume(throwing: GPGXPCError.make(.encodingFailed))
-                    return
-                }
-                do {
-                    let status = try xpcDecode(SecurityStatus.self, from: statusJSON)
-                    continuation.resume(returning: (plaintextData, status))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+    // Forward callbacks directly to MailKit's bounded wait. A dropped XPC
+    // reply must not leave a suspended Swift continuation behind.
+    func decrypt(data: Data, reply: @escaping (Result<(Data, SecurityStatus), Error>) -> Void) {
+        do {
+            let proxy = try connection.proxy { reply(.failure($0)) }
+            proxy.decrypt(data: data) { plaintext, json, error in
+                reply(Result {
+                    if let error { throw error }
+                    guard let plaintext, let json else { throw GPGXPCError.make(.encodingFailed) }
+                    return (plaintext, try xpcDecode(SecurityStatus.self, from: json))
+                })
             }
+        } catch {
+            reply(.failure(error))
         }
     }
 
-    func verify(data: Data, signature: Data) async throws -> SecurityStatus {
-        let proxy = try connection.proxy()
-        return try await withCheckedThrowingContinuation { continuation in
-            proxy.verify(data: data, signature: signature) { statusJSON, error in
-                if let error { continuation.resume(throwing: error); return }
-                guard let statusJSON else {
-                    continuation.resume(throwing: GPGXPCError.make(.encodingFailed))
-                    return
-                }
-                continuation.resume(with: statusJSON, as: SecurityStatus.self)
+    func verify(_ message: SignedMessage, reply: @escaping (Result<SecurityStatus, Error>) -> Void) {
+        do {
+            let proxy = try connection.proxy { reply(.failure($0)) }
+            proxy.verify(data: message.verificationData, signature: message.signature) { json, error in
+                reply(Result {
+                    if let error { throw error }
+                    guard let json else { throw GPGXPCError.make(.encodingFailed) }
+                    return try xpcDecode(SecurityStatus.self, from: json)
+                })
             }
+        } catch {
+            reply(.failure(error))
         }
     }
 

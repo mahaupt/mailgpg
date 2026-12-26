@@ -3,6 +3,11 @@
 
 Native macOS Mail extension for OpenPGP — sign, encrypt, and decrypt emails using your local GPG installation, directly in Apple Mail.
 
+> [!WARNING]
+> **MailGPG does not encrypt auto-saved drafts**, even when you enable OpenPGP encryption in the compose window. If Apple Mail saves drafts on the server, your email provider may be able to read the message and attachments before you send it.
+>
+> Before composing sensitive messages, go to **Mail → Settings → Accounts**, select the account, then choose **Mailbox Behaviors → Drafts Mailbox → On My Mac** if available. Repeat for each account. This keeps future drafts local and does not protect copies already uploaded.
+
 ## Requirements
 
 - macOS 14 Sonoma or later

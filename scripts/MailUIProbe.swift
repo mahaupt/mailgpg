@@ -167,3 +167,31 @@ if has("User Name:") {
     dumpUI()
     guard !has("User Name:"), !has("Done") else { exit(1) }
 }
+
+func uiLabel(_ el: UI) -> String {
+    ["AXTitle","AXDescription","AXIdentifier"].map { string(el,$0) }.joined(separator:"|")
+}
+func settingsDump() {
+    for el in controls() where ["AXWindow","AXToolbar","AXRadioButton","AXCheckBox","AXRow","AXButton","AXSheet","AXStaticText"].contains(role(el)) {
+        report("SET " + role(el), uiLabel(el) + "|" + String(describing: read(el,"AXValue") ?? "" as CFString))
+    }
+}
+guard mail.isActive else { exit(1) }
+key(43, .maskCommand)
+Thread.sleep(forTimeInterval: 2)
+guard let extensions = controls().first(where: {
+    uiLabel($0).contains("Extensions") && ["AXButton","AXRadioButton"].contains(role($0))
+}) else { settingsDump(); exit(1) }
+press(extensions)
+Thread.sleep(forTimeInterval: 2)
+settingsDump()
+guard let row = controls().first(where: { role($0) == "AXRow" && elements($0).contains {
+    uiLabel($0).contains("MailGPG") || string($0,"AXValue").contains("MailGPG")
+}}), let checkbox = elements(row).first(where: { role($0) == "AXCheckBox" }) else { exit(1) }
+if read(checkbox,"AXValue") as? Int == 0 { press(checkbox) }
+Thread.sleep(forTimeInterval: 2)
+settingsDump()
+if has("Enable") { click("Enable") }
+Thread.sleep(forTimeInterval: 3)
+report("PROBE enabled", read(checkbox,"AXValue") as? Int ?? -1)
+guard read(checkbox,"AXValue") as? Int == 1 else { exit(1) }

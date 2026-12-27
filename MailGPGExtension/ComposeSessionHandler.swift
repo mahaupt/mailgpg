@@ -26,10 +26,20 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
     func mailComposeSessionDidBegin(_ session: MEComposeSession) {
         log.info("compose session began")
         ComposeStateStore.shared.register(session)
+        let message = session.mailMessage
+        let context = session.composeContext
+        if message.state == .draft {
+            let original = context.originalMessage
+            let encryptedDraft = original?.state == .draft && original?.encryptionState == .encrypted
+            DraftEncryptionGuard.shared.observe(
+                context: context.contextID, headers: message.headers,
+                encrypted: message.encryptionState == .encrypted || encryptedDraft, saving: false)
+        }
     }
 
     func mailComposeSessionDidEnd(_ session: MEComposeSession) {
         log.info("compose session ended")
+        DraftEncryptionGuard.shared.end(context: session.composeContext.contextID)
         ComposeStateStore.shared.remove(session.sessionID)
         MessageSecurityHandler.shared.clearUUIDCache()
     }
@@ -145,6 +155,19 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
     // MARK: - Send gate
 
     func allowMessageSendForSession(_ session: MEComposeSession, completion: @escaping (Error?) -> Void) {
+        // Mail can skip encode() entirely when sending with the padlock off.
+        let context = session.composeContext
+        let guardState = DraftEncryptionGuard.shared
+        guardState.observe(context: context.contextID, headers: session.mailMessage.headers,
+                           encrypted: false, saving: false)
+        if guardState.blocksSend(context: context.contextID, shouldEncrypt: context.shouldEncrypt,
+                                 rawMessage: session.mailMessage.rawData) {
+            completion(NSError(domain: MEComposeSessionErrorDomain,
+                               code: MEComposeSessionError.invalidHeaders.rawValue,
+                               userInfo: [NSLocalizedDescriptionKey:
+                                "This draft was marked for encryption. Sending now will expose the message without OpenPGP encryption. Cancel and turn on the padlock to encrypt it."]))
+            return
+        }
         completion(nil)
     }
 }

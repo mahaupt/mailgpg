@@ -20,9 +20,7 @@ struct SignedMessage {
 
     /// Convert only header fields to text. Bodies may use arbitrary charsets.
     private static func split(_ data: Data) -> (type: String, body: Data)? {
-        let breaks = [Data([10, 10]), Data([13, 10, 13, 10])]
-        guard let separator = breaks.compactMap({ data.range(of: $0) })
-            .min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
+        guard let separator = MIMEBoundary.separator(in: data) else { return nil }
         let headers = String(decoding: data[..<separator.lowerBound], as: UTF8.self)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\n\t", with: " ")
@@ -42,38 +40,15 @@ struct SignedMessage {
         let value = outer.type[parameter.upperBound...]
         let boundary = value.first == "\"" ? value.dropFirst().prefix { $0 != "\"" }
             : value.prefix { $0 != ";" && !$0.isWhitespace }
-        guard !boundary.isEmpty else { return nil }
+        let parts = MIMEBoundary.parts(in: outer.body, boundary: String(boundary))
+        guard parts.count == 2, let detached = Self.split(parts[1]),
+              detached.type.lowercased().split(separator: ";").first == "application/pgp-signature"
+        else { return nil }
 
-        let delimiter = Data(("--" + boundary).utf8)
-        let closing = delimiter + Data("--".utf8)
-        var start: Int?
-        var content: Data?
-        // The newline immediately before a boundary belongs to that boundary.
-        for var line in outer.body.split(separator: 10, omittingEmptySubsequences: false) {
-            guard line.starts(with: delimiter) else { continue }
-            let next = line.endIndex + 1
-            while let byte = line.last, [9, 13, 32].contains(byte) { line = line.dropLast() }
-            guard line == delimiter || line == closing else { continue }
-            if let start {
-                guard line.startIndex > start else { return nil }
-                var part = data[start..<(line.startIndex - 1)]
-                if part.last == 13 { part = part.dropLast() }
-                if line == closing {
-                    guard let content, let detached = Self.split(part),
-                          detached.type.lowercased().split(separator: ";").first == "application/pgp-signature"
-                    else { return nil }
-                    var armor = detached.body
-                    while let byte = armor.last, [9, 10, 13, 32].contains(byte) { armor = armor.dropLast() }
-                    guard !armor.isEmpty else { return nil }
-                    displayData = Data(content)
-                    signature = Data(armor)
-                    return
-                }
-                guard content == nil else { return nil }
-                content = part
-            } else if line == closing { return nil }
-            start = next
-        }
-        return nil
+        var armor = detached.body
+        while let byte = armor.last, [9, 10, 13, 32].contains(byte) { armor = armor.dropLast() }
+        guard !armor.isEmpty else { return nil }
+        displayData = Data(parts[0])
+        signature = Data(armor)
     }
 }

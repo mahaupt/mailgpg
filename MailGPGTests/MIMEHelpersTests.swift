@@ -348,6 +348,42 @@ final class MIMEHelpersTests: XCTestCase {
 
     // MARK: - buildSignedPart
 
+    func testSignedCSVPreservesBytesAcrossSMTP() throws {
+        let csv = String(repeating: "1,Gr=C3=BC=C3=9Fe=0D\n", count: 51)
+        let payload = "Content-Type: text/csv;\n\tname=\"data.csv\"\nContent-Disposition: inline\nContent-Transfer-Encoding: quoted-printable\n\n" + csv
+        let headers = "From: test@example.invalid\nContent-Type: multipart/mixed; boundary=B"
+        let part = svc.buildSignedPart(rawHeaders: headers, body: Data(("--B\n" + payload + "\n--B--\n").utf8))
+        XCTAssertFalse(part.contains(13))
+        for data in [part, SignedMessage.canonical(part)] {
+            let file = try XCTUnwrap(MIMEBoundary.parts(in: svc.splitMessage(data).body, boundary: "B").first)
+            let (fields, encoded) = svc.splitMessage(file)
+            XCTAssertEqual(svc.foldedHeaderValue("content-transfer-encoding", in: fields), "base64")
+            XCTAssertTrue(String(decoding: encoded, as: UTF8.self).components(separatedBy: "\n")
+                .allSatisfy { $0.trimmingCharacters(in: .newlines).count <= 76 })
+            XCTAssertEqual(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+                           Data(String(repeating: "1,Grüße\r\n", count: 51).utf8))
+        }
+    }
+
+    func testSignedNestedTXTWithSoftBreakAndNonUTF8Byte() {
+        let headers = "From: test@example.invalid\r\nContent-Type: multipart/mixed; boundary=outer"
+        let prefix = "pre\r\n--outer\r\nContent-Type: multipart/mixed; boundary=\"inner\"\r\n\r\n--inner\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=test.txt\r\nContent-Transfer-Encoding: "
+        let suffix = "\r\n--inner--\r\n\r\n--outer--\r\npost"
+        let body = prefix + "quoted-printable\r\n\r\nA=\r\n=FF\r\nB" + suffix
+        let expected = prefix + "base64\r\n\r\n" + Data([65, 255, 13, 10, 66]).base64EncodedString() + suffix
+        let part = svc.buildSignedPart(rawHeaders: headers, body: Data(body.utf8))
+        XCTAssertEqual(svc.splitMessage(part).body, Data(expected.utf8))
+    }
+
+    func testSigningLeavesTextBase64AndExistingSignaturesUntouched() {
+        let headers = "Content-Type: multipart/mixed; boundary=B"
+        let text = "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nBody=0D\n"
+        let file = "Content-Disposition: attachment\nContent-Transfer-Encoding: base64\n\nQUJD"
+        let signed = "Content-Type: multipart/signed; boundary=S\n\n--S\nContent-Disposition: attachment\n" + text + "\n--S--"
+        let body = Data(("--B\n" + text + "\n--B\n" + file + "\n--B\n" + signed + "\n--B--").utf8)
+        XCTAssertEqual(svc.splitMessage(svc.buildSignedPart(rawHeaders: headers, body: body)).body, body)
+    }
+
     func testBuildSignedPart_inheritsLFLineEnding() {
         let headers = "From: a\nContent-Type: text/plain\n"
         let result  = String(decoding: svc.buildSignedPart(rawHeaders: headers, body: "Hi".data(using: .utf8)!), as: UTF8.self)
@@ -542,5 +578,44 @@ final class DecodeCacheTests: XCTestCase {
             finish(7)
             finish(8)
         }, 7)
+    }
+}
+
+extension MIMEHelpersTests {
+    func testReconstructMixedLineEndingsPreservesAttachmentAndFoldedHeaders() {
+        let outer = Data("From: a\nSubject: Outer\nContent-Type: multipart/encrypted\n\nwrapper".utf8)
+        let body = "--B\r\nContent-Type: text/plain\r\n\r\nHello\r\n--B\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=test.csv\r\nContent-Transfer-Encoding: base64\r\n\r\nYSxiCg==\r\n--B--"
+        let inner = Data(("Content-Type: multipart/mixed;\n\tboundary=\"B\"\nSubject: Inner\n Title\n\n" + body).utf8)
+        let result = svc.reconstructDecryptedMessage(original: outer, plaintext: inner)
+        let (headers, content) = svc.splitMessage(result)
+        XCTAssertEqual(svc.foldedHeaderValue("content-type", in: headers), "multipart/mixed; boundary=\"B\"")
+        XCTAssertEqual(svc.foldedHeaderValue("subject", in: headers), "Inner Title")
+        XCTAssertNil(svc.foldedHeaderValue("content-transfer-encoding", in: headers))
+        XCTAssertEqual(content, Data(body.replacingOccurrences(of: "\r\n", with: "\n").utf8))
+    }
+
+    func testMixedSeparatorsWithBothOuterLineEndings() {
+        for separator in ["\r\n\n", "\n\r\n", "\n\n", "\r\n\r\n"] {
+            let (headers, body) = svc.splitMessage(Data(("X: test" + separator + "first\r\n\r\nlast").utf8))
+            XCTAssertEqual(headers, "X: test")
+            XCTAssertEqual(body, Data("first\r\n\r\nlast".utf8))
+        }
+    }
+
+    func testExtractArmoredPayloadWithDifferentInnerLineEndings() {
+        let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nYWJj\r\n-----END PGP MESSAGE-----"
+        let envelope = "Content-Type: multipart/encrypted;\n boundary=\"B\"\n\n--B\nVersion: 1\n\n--B\nContent-Type: application/octet-stream\n\n"
+        XCTAssertEqual(svc.extractPGPPayload(from: Data((envelope + armor + "\n--B--").utf8)), Data(armor.utf8))
+    }
+}
+
+extension MIMEHelpersTests {
+    func testNonUTF8InnerEntityRetainsBytes() {
+        let headers = "Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: 8bit"
+        let body = Data([0x63, 0x61, 0x66, 0xe9])
+        let inner = svc.buildInnerMIMEEntity(rawHeaders: headers, body: body)
+        let original = Data("From: a\nContent-Type: multipart/encrypted\n\nwrapper".utf8)
+        let message = svc.reconstructDecryptedMessage(original: original, plaintext: inner)
+        XCTAssertEqual(svc.splitMessage(message).body, body)
     }
 }

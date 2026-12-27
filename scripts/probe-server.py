@@ -41,6 +41,7 @@ async def connect(reader, writer):
     print("PROBE connected", port)
     upstream, server = await asyncio.open_connection(HOST, 3143 if imap else 3025)
 
+    closing = asyncio.Event()
     async def forward(source, dest, inbound):
         tail = b""
         try:
@@ -49,13 +50,19 @@ async def connect(reader, writer):
                     tokens = chunk.split(maxsplit=2)
                     if len(tokens) > 1 and tokens[1].upper() in b"LOGIN AUTHENTICATE NOOP UID FETCH SELECT EXAMINE IDLE LOGOUT LIST CAPABILITY STATUS ID NAMESPACE ENABLE".split():
                         print("PROBE IMAP", tokens[1].upper().decode())
+                if closing.is_set() or dest.is_closing():
+                    break
                 dest.write(chunk)
                 await dest.drain()
                 if inbound and imap and MARKER.encode() in tail + chunk:
                     print("PROBE Mail fetched fixture")
                     open("fetched", "w").close()
                 tail = chunk[-32:]
+        except (ConnectionResetError, BrokenPipeError):
+            if not (closing.is_set() or dest.is_closing()):
+                raise
         finally:
+            closing.set()
             # GreenMail can close immediately after its final response. Allow
             # Mail to finish writing before initiating TLS close_notify.
             if dest.can_write_eof() and not dest.is_closing():

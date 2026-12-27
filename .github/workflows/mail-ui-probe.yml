@@ -1,0 +1,21 @@
+name: Apple Mail UI probe
+on:
+  push:
+    branches: [experiment/apple-mail-ui]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Probe Mail on a fresh desktop
+        run: |
+          sw_vers
+          swift scripts/MailUIProbe.swift | tee -a "$GITHUB_STEP_SUMMARY"

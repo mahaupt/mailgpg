@@ -10,7 +10,7 @@ permissions:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
         with:

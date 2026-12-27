@@ -264,3 +264,63 @@ func selectRow(_ name: String) {
 draftCommand("seed")
 selectRow("Drafts")
 settingsDump()
+
+func openDraft(_ number: String) -> UI? {
+    let title = "DraftProbe" + number
+    guard let label = controls().first(where: {
+        string($0,"AXIdentifier") == "Mail.messageList.cell.view.subjectLabel" && string($0,"AXValue") == title
+    }), let origin = read(label,"AXPosition"), let bounds = read(label,"AXSize") else { return nil }
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard AXValueGetValue(origin as! AXValue, .cgPoint, &point),
+          AXValueGetValue(bounds as! AXValue, .cgSize, &size), mail.isActive else { return nil }
+    let center = CGPoint(x: point.x + size.width/2, y: point.y + size.height/2)
+    for count in 1...2 {
+        for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
+            let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: center, mouseButton: .left)!
+            event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+            event.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+    }
+    Thread.sleep(forTimeInterval: 5)
+    let windows = read(app,"AXWindows") as? [UI] ?? []
+    return windows.first { win in elements(win).contains {
+        string($0,"AXIdentifier") == "Mail.subjectField" && string($0,"AXValue") == title
+    }}
+}
+
+func lockButton(_ win: UI) -> UI? {
+    elements(win).first { role($0) == "AXCheckBox" && ["lock","unlock"].contains(string($0,"AXDescription")) }
+}
+func observe(_ number: String) -> Int {
+    report("PROBE opening", number)
+    fflush(stdout)
+    guard let win = openDraft(number) else { settingsDump(); return -1 }
+    let state = lockButton(win).flatMap { read($0,"AXValue") as? Int } ?? -1
+    report("PROBE draft " + number + " lock", state)
+    for el in elements(win) where ["AXTextArea","AXStaticText","AXWebArea","AXCheckBox","AXAttachment"].contains(role(el)) {
+        report("PROBE draft control", role(el) + " " + uiLabel(el) + " " + String(string(el,"AXValue").prefix(60)))
+    }
+    return state
+}
+func changeElsewhere(_ value: Int) {
+    key(45,.maskCommand)
+    Thread.sleep(forTimeInterval: 2)
+    guard let blank = controls().first(where: { role($0) == "AXWindow" && string($0,"AXTitle") == "New Message" }),
+          let lock = lockButton(blank) else { settingsDump(); exit(1) }
+    if read(lock,"AXValue") as? Int != value { press(lock) }
+    report("PROBE other lock", read(lock,"AXValue") as? Int ?? -1)
+    guard read(lock,"AXValue") as? Int == value else { exit(1) }
+    key(13,.maskCommand)
+    Thread.sleep(forTimeInterval: 1)
+}
+for desired in [1,0,1] {
+    changeElsewhere(desired)
+    let observed = observe("29")
+    guard observed >= 0 else { exit(1) }
+    key(13,.maskCommand)
+    Thread.sleep(forTimeInterval: 1)
+}
+let withAttachment = observe("28")
+report("PROBE attachment lock", withAttachment)

@@ -575,7 +575,7 @@ final class MIMEHelpersTests: XCTestCase {
             original: Data(msg.utf8),
             plaintext: Data("Secret replacement".utf8)
         ), encoding: .utf8) ?? ""
-        XCTAssert(result.lowercased().contains("content-type: text/plain"), "result=\(result)")
+        XCTAssert(result.lowercased().contains("content-type: text/html; charset=utf-8"), "result=\(result)")
         XCTAssertFalse(result.lowercased().contains("multipart/alternative"), "result=\(result)")
         let (_, bodyData) = svc.splitMessage(result.data(using: .utf8)!)
         let body = String(data: bodyData, encoding: .utf8) ?? ""
@@ -696,5 +696,58 @@ extension MIMEHelpersTests {
         let original = Data("From: a\nContent-Type: multipart/encrypted\n\nwrapper".utf8)
         let message = svc.reconstructDecryptedMessage(original: original, plaintext: inner)
         XCTAssertEqual(svc.splitMessage(message).body, body)
+    }
+}
+
+extension MIMEHelpersTests {
+    private static let inlineArmor = "-----BEGIN PGP MESSAGE-----\nabc\n-----END PGP MESSAGE-----"
+
+    func testInlineBoundaryAndLiteralText() throws {
+        for eol in ["\n", "\r\n"] {
+            let input = "Subject: Inline\nContent-Type: text/plain; format=flowed\n\n" +
+                "<b>Before & first</b>\n\(Self.inlineArmor)\nAfter &lt;last&gt;"
+            let original = Data(input.replacingOccurrences(of: "\n", with: eol).utf8)
+            let result = svc.reconstructDecryptedMessage(original: original, plaintext: Data("A < B & C\nÜ > D".utf8))
+            let (headers, data) = svc.splitMessage(result)
+            XCTAssertTrue(headers.contains("Content-Type: text/html; charset=utf-8"))
+            XCTAssertFalse(headers.contains("format=flowed"))
+            XCTAssertEqual(svc.lineEnding(in: headers), eol)
+            let html = String(decoding: data, as: UTF8.self)
+            let parts = html.components(separatedBy: "Outside the PGP block")
+            XCTAssertEqual(parts.count, 3)
+            let middle = try XCTUnwrap(parts.dropFirst().first)
+            XCTAssertFalse(html.contains("<b>"))
+            let before = try XCTUnwrap(middle.range(of: "&lt;b&gt;Before &amp; first&lt;/b&gt;"))
+            let frame = try XCTUnwrap(middle.range(of: "Decrypted PGP message"))
+            let inside = try XCTUnwrap(middle.range(of: "A &lt; B &amp; C\(eol)Ü &gt; D"))
+            XCTAssertLessThan(before.upperBound, frame.lowerBound)
+            XCTAssertLessThan(frame.upperBound, inside.lowerBound)
+            XCTAssertTrue(parts.last?.contains("After &amp;lt;last&amp;gt;") == true)
+            XCTAssertFalse(html.contains("BEGIN PGP MESSAGE"))
+        }
+    }
+
+    func testInlineOnlyStaysPlainWithoutSurroundingWhitespace() {
+        let data = Data("Content-Type: text/plain\n\n \n\(Self.inlineArmor)\n\t".utf8)
+        XCTAssertEqual(IncomingPGP.classify(data), .encrypted)
+        let text = Data("<b>Text only</b> & Grüße".utf8)
+        let result = svc.reconstructDecryptedMessage(original: data, plaintext: text)
+        let (headers, body) = svc.splitMessage(result)
+        XCTAssertTrue(headers.contains("Content-Type: text/plain; charset=utf-8"))
+        XCTAssertEqual(body, text)
+    }
+
+    func testInlineOneSidedProseAndBase64Alignment() {
+        for prefix in ["", "A", "AB", "ABC"] {
+            let suffix = prefix.isEmpty ? "Footer" : ""
+            let encoded = Data((prefix + Self.inlineArmor + suffix).utf8).base64EncodedString()
+            let data = Data("Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n\(encoded)".utf8)
+            XCTAssertEqual(IncomingPGP.classify(data), .mixedInline)
+            XCTAssertEqual(svc.extractPGPPayload(from: data), Data(Self.inlineArmor.utf8))
+            let result = svc.reconstructDecryptedMessage(original: data, plaintext: Data("Test".utf8))
+            let html = String(decoding: svc.splitMessage(result).body, as: UTF8.self)
+            XCTAssertEqual(html.components(separatedBy: "Outside the PGP block").count, 2)
+            XCTAssertTrue(html.contains("Decrypted PGP message"))
+        }
     }
 }

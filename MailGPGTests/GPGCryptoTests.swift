@@ -157,10 +157,14 @@ final class GPGCryptoTests: XCTestCase {
         sem.wait()
 
         let plainStr = String(data: try XCTUnwrap(plain), encoding: .utf8) ?? ""
-        XCTAssert(plainStr.lowercased().contains("content-type: text/plain"), "plain=\(plainStr)")
+        XCTAssert(plainStr.lowercased().contains("content-type: text/html; charset=utf-8"), "plain=\(plainStr)")
         XCTAssertFalse(plainStr.lowercased().contains("multipart/alternative"), "plain=\(plainStr)")
         let (_, bodyData) = svc.splitMessage(Data(plainStr.utf8))
         let body = String(data: bodyData, encoding: .utf8) ?? ""
+        XCTAssertEqual(IncomingPGP.classify(Data(message.utf8)), .mixedInline)
+        XCTAssertFalse(body.contains("HTML untouched"))
+        XCTAssertEqual(body.components(separatedBy: "Outside the PGP block").count, 3)
+        XCTAssertTrue(body.contains("Decrypted PGP message"))
         XCTAssertTrue(body.contains("Prefix before block"), "body=\(body)")
         XCTAssertTrue(body.contains(secret), "body=\(body)")
         XCTAssertTrue(body.contains("Suffix after block"), "body=\(body)")

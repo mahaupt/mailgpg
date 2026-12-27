@@ -87,7 +87,7 @@ final class ParsingTests: XCTestCase {
     }
 
     func testParseColonOutput_secretKeyStub() {
-        // sec# = stub: key lives on smartcard/YubiKey, no local private key bytes
+        // A stub still belongs in the list, even if the primary secret key is missing.
         let output = """
             sec#:u:4096:1:AABBCCDD11223344:1600000000:::u:
             fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
@@ -227,7 +227,7 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
         let newKey = KeyInfo(
             fingerprint: "AAAABBBBCCCCDDDD111122223333AAAABBBBCCCC",
             keyID: "AAAABBBB",
@@ -238,23 +238,23 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
 
         let keys = [oldKey, newKey]
-        XCTAssertNil(KeyInfo.selectSigningKey(from: keys, senderEmail: "user@gmail.com", defaultFingerprint: nil))
+        XCTAssertNil(KeyInfo.selectSenderKey(for: .signing, from: keys, senderEmail: "user@gmail.com", defaultFingerprint: nil))
         let overrides = ["user@gmail.com": oldKey.fingerprint.lowercased()]
-        XCTAssertEqual(KeyInfo.selectSigningKey(from: keys, senderEmail: " USER@GMAIL.COM ",
+        XCTAssertEqual(KeyInfo.selectSenderKey(for: .signing, from: keys, senderEmail: " USER@GMAIL.COM ",
             defaultFingerprint: newKey.fingerprint, overrides: overrides), oldKey)
-        XCTAssertNil(KeyInfo.selectSigningKey(from: [newKey], senderEmail: "user@gmail.com",
+        XCTAssertNil(KeyInfo.selectSenderKey(for: .signing, from: [newKey], senderEmail: "user@gmail.com",
             defaultFingerprint: newKey.fingerprint, overrides: overrides))
 
-        let selectedForGmail = KeyInfo.selectSigningKey(
+        let selectedForGmail = KeyInfo.selectSenderKey(for: .signing,
             from: [oldKey, newKey],
             senderEmail: "user@gmail.com",
             defaultFingerprint: newKey.fingerprint)
         XCTAssertEqual(selectedForGmail?.fingerprint, newKey.fingerprint)
 
-        let selectedForDomain = KeyInfo.selectSigningKey(
+        let selectedForDomain = KeyInfo.selectSenderKey(for: .signing,
             from: [oldKey, newKey],
             senderEmail: "user@example.cn",
             defaultFingerprint: newKey.fingerprint, overrides: overrides)
@@ -266,7 +266,7 @@ final class ParsingTests: XCTestCase {
             fingerprint: "ABC", keyID: "ABC", email: "alice@example.com",
             emails: ["alice@example.com", "alias@example.com"], name: "Alice",
             trustLevel: .ultimate, validity: .full, hasSecretKey: false,
-            expiresAt: nil, isRevoked: false)
+            expiresAt: nil, isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
         XCTAssertTrue(key.trusted)
         XCTAssertTrue(key.canEncryptTo("ALIAS@example.com"))
         XCTAssertFalse(key.canEncryptTo("other@example.com"))
@@ -315,7 +315,7 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
         let keyB = KeyInfo(
             fingerprint: "2222222222222222222222222222222222222222",
             keyID: "22222222",
@@ -326,9 +326,9 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
 
-        let selected = KeyInfo.selectSigningKey(
+        let selected = KeyInfo.selectSenderKey(for: .signing,
             from: [keyA, keyB],
             senderEmail: "alias@gmail.com",
             defaultFingerprint: nil)
@@ -345,7 +345,7 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
         let personalKey = KeyInfo(
             fingerprint: "2222222222222222222222222222222222222222",
             keyID: "22222222",
@@ -355,9 +355,9 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
 
-        let selected = KeyInfo.selectSigningKey(
+        let selected = KeyInfo.selectSenderKey(for: .signing,
             from: [personalKey, workKey],
             senderEmail: "work@company.com",
             defaultFingerprint: personalKey.fingerprint)
@@ -374,7 +374,7 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
         let keyB = KeyInfo(
             fingerprint: "2222222222222222222222222222222222222222",
             keyID: "22222222",
@@ -384,9 +384,9 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
 
-        let selected = KeyInfo.selectSigningKey(
+        let selected = KeyInfo.selectSenderKey(for: .signing,
             from: [keyA, keyB],
             senderEmail: "unmatched@example.org",
             defaultFingerprint: keyB.fingerprint)
@@ -404,7 +404,7 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: nil,
-            isRevoked: true)
+            isRevoked: true, capabilities: .init(sign: true))
         let expiredKey = KeyInfo(
             fingerprint: "2222222222222222222222222222222222222222",
             keyID: "22222222",
@@ -414,7 +414,7 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: Date(timeIntervalSince1970: 1_700_000_000),
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
         let validKey = KeyInfo(
             fingerprint: "3333333333333333333333333333333333333333",
             keyID: "33333333",
@@ -424,9 +424,9 @@ final class ParsingTests: XCTestCase {
             validity: .ultimate,
             hasSecretKey: true,
             expiresAt: Date(timeIntervalSince1970: 1_900_000_000),
-            isRevoked: false)
+            isRevoked: false, capabilities: .init(sign: true, encrypt: true, decrypt: true))
 
-        let selected = KeyInfo.selectSigningKey(
+        let selected = KeyInfo.selectSenderKey(for: .signing,
             from: [revokedDefault, expiredKey, validKey],
             senderEmail: "user@example.com",
             defaultFingerprint: revokedDefault.fingerprint,
@@ -824,5 +824,70 @@ final class ParsingTests: XCTestCase {
         let unsigned = SecurityStatus.outgoing(encrypted: true, signed: false, senderKey: key,
                                                sender: key.email)
         XCTAssertEqual(unsigned, .encrypted(signers: []))
+    }
+}
+
+extension ParsingTests {
+    private func usageKey(_ flags: String, state: String = "u", token: String = "+",
+                          subkeys: String = "", secret: Bool = true) throws -> KeyInfo {
+        let listing = """
+            \(secret ? "sec" : "pub"):\(state):2048:1:1234:1600000000:::u:::\(flags):::\(token):
+            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+            uid:u::::::::Alice <alice@example.org>:
+            \(subkeys)
+            """
+        let key = try XCTUnwrap(svc.parseColonOutput(listing, wantSecretKeys: secret).first)
+        return try JSONDecoder().decode(KeyInfo.self, from: JSONEncoder().encode(key))
+    }
+
+    func testUnavailableKeysNeverBecomeCandidates() throws {
+        for state in ["d", "r", "i", "e"] {
+            let key = try usageKey("seSE", state: state)
+            XCTAssertFalse(key.supports(.signing))
+            XCTAssertFalse(key.supports(.sentCopy))
+            XCTAssertFalse(key.canEncryptTo(key.email))
+        }
+        for flags in ["seSED", "se", "", "caCA"] {
+            let key = try usageKey(flags)
+            XCTAssertFalse(key.supports(.signing))
+            XCTAssertFalse(key.supports(.sentCopy))
+            XCTAssertFalse(key.canEncryptTo(key.email))
+        }
+    }
+
+    func testCardSubkeysAndUnavailableSecretMaterial() throws {
+        let key = try usageKey("cESC", token: "#", subkeys: """
+            ssb:u:2048:1:1234:1600000000::::::s:::D27600012401:
+            ssb:u:2048:1:5678:1600000000::::::e:::#:
+            """)
+        XCTAssertTrue(key.supports(.signing))
+        XCTAssertTrue(key.canEncryptTo(key.email))
+        XCTAssertFalse(key.supports(.sentCopy))
+        let encryption = try usageKey("scESC", token: "#", subkeys:
+            "ssb:u:2048:1:5678:1600000000::::::e:::+:")
+        XCTAssertTrue(encryption.supports(.sentCopy))
+        XCTAssertFalse(encryption.supports(.signing))
+    }
+
+    func testUnusableSecretSubkeysAreSkipped() throws {
+        let key = try usageKey("cESC", subkeys: """
+            ssb:r:2048:1:1234:1600000000::::::s:::+:
+            ssb:u:2048:1:5678:1600000000:1600000001:::::e:::+:
+            """)
+        XCTAssertFalse(key.supports(.signing))
+        XCTAssertFalse(key.supports(.sentCopy))
+    }
+
+    func testRecipientRevalidationRequiresSameActiveEncryptionKey() throws {
+        let key = try usageKey("scESC", secret: false)
+        XCTAssertFalse(key.supports(.signing))
+        XCTAssertFalse(key.supports(.sentCopy))
+        let recipients = [key.email: key.fingerprint]
+        XCTAssertNoThrow(try KeyInfo.validateRecipients(recipients, against: [key]))
+        XCTAssertThrowsError(try KeyInfo.validateRecipients(recipients, against: []))
+        XCTAssertThrowsError(try KeyInfo.validateRecipients(recipients, against: [usageKey("scSC")]))
+        XCTAssertThrowsError(try KeyInfo.validateRecipients(recipients, against: [usageKey("scESCD")]))
+        XCTAssertThrowsError(try KeyInfo.validateRecipients([key.email: "OTHER"], against: [key]))
+        XCTAssertThrowsError(try KeyInfo.validateRecipients(["other@example.org": key.fingerprint], against: [key]))
     }
 }

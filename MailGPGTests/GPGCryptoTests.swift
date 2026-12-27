@@ -630,3 +630,49 @@ extension GPGCryptoTests {
         XCTAssertTrue(String(decoding: try XCTUnwrap(plaintext), as: UTF8.self).contains("Hello, MailGPG!"))
     }
 }
+
+extension GPGCryptoTests {
+    func testIndependentSigningAndSentCopyKeys() throws {
+        let address = "split@example.org"
+        for usage in ["sign", "encr"] {
+            let (_, stderr, code) = try homedir.run([
+                "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+                "--quick-generate-key", "Test \(usage) <\(address)>", "rsa2048", usage, "1d"
+            ])
+            XCTAssertEqual(code, 0, stderr)
+        }
+        var listing: Data?
+        svc.listSecretKeys { data, error in
+            XCTAssertNil(error)
+            listing = data
+        }
+        let keys = try xpcDecode([KeyInfo].self, from: XCTUnwrap(listing))
+        let signer = try XCTUnwrap(KeyInfo.selectSenderKey(
+            for: .signing, from: keys, senderEmail: address, defaultFingerprint: nil))
+        let own = try XCTUnwrap(KeyInfo.selectSenderKey(
+            for: .sentCopy, from: keys, senderEmail: address, defaultFingerprint: nil))
+        XCTAssertNotEqual(signer.fingerprint, own.fingerprint)
+        XCTAssertNil(KeyInfo.selectSenderKey(for: .sentCopy, from: keys, senderEmail: address,
+                                            defaultFingerprint: nil, overrides: [address: signer.fingerprint]))
+        XCTAssertNil(KeyInfo.selectSenderKey(for: .signing, from: keys, senderEmail: address,
+                                            defaultFingerprint: nil, overrides: [address: own.fingerprint]))
+        XCTAssertEqual(try svc.resolveKey(email: address)?.fingerprint, own.fingerprint)
+        let message = Data("From: \(address)\nTo: \(address)\nContent-Type: text/plain\n\nSplit test".utf8)
+        var encrypted: Data?
+        svc.signAndEncrypt(data: message, signerKeyID: signer.fingerprint,
+                           recipientFingerprints: [own.fingerprint]) { data, error in
+            XCTAssertNil(error)
+            encrypted = data
+        }
+        var status: Data?
+        svc.decrypt(data: try XCTUnwrap(encrypted)) { plain, result, error in
+            XCTAssertNil(error)
+            XCTAssertTrue(String(decoding: plain ?? Data(), as: UTF8.self).contains("Split test"))
+            status = result
+        }
+        guard case .encrypted(let signers) = try xpcDecode(SecurityStatus.self, from: XCTUnwrap(status)) else {
+            return XCTFail("Expected an encrypted message")
+        }
+        XCTAssertEqual(signers.first?.fingerprint, signer.fingerprint)
+    }
+}

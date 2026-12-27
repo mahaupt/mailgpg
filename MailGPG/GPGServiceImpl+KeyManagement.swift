@@ -32,14 +32,13 @@ extension GPGServiceImpl {
     /// Returns the best usable key found, or `nil` if none was found.
     /// Keys are auto-imported by GPG on steps 2–4.
     func resolveKey(email: String? = nil, keyID: String? = nil) throws -> KeyInfo? {
-        func firstUsable(_ keys: [KeyInfo]) -> KeyInfo? {
-            keys.first { !$0.isRevoked && ($0.expiresAt.map { $0 > Date() } ?? true) }
-                ?? keys.first { !$0.isRevoked }
-        }
-
         let keyservers = currentKeyservers()
 
         if let email {
+            func firstUsable(_ keys: [KeyInfo]) -> KeyInfo? {
+                keys.first { $0.canEncryptTo(email) }
+            }
+
             // ── Step 1: local keyring by email ───────────────────────────
             let (localOut, _, localCode) = try gpg(
                 ["--list-keys", "--with-colons", "--fixed-list-mode", email])

@@ -53,6 +53,17 @@ with imaplib.IMAP4("127.0.0.1", 3143) as client:
             time.sleep(1)
         else:
             print("PROBE no IMAP draft", client.list())
+    elif sys.argv[1] == "check":
+        client.select("Drafts", readonly=True)
+        ids = client.search(None, "SUBJECT", "DraftProbe29")[1][0].split()
+        if not ids:
+            raise RuntimeError("Missing draft 29")
+        for num in ids:
+            raw = client.fetch(num, "(RFC822)")[1][0][1]
+            msg = email.message_from_bytes(raw, policy=SMTP)
+            if msg.get_content_type() != "multipart/encrypted" or b"PrivateMarker29" in raw:
+                raise RuntimeError("Unedited draft lost protection")
+        print("PROBE server draft 29 remains encrypted")
     else:
         for number in ("29", "28"):
             result = client.append("Drafts", r"(\Draft)", None, encrypted_draft(number))

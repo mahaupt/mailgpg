@@ -277,18 +277,23 @@ func openDraft(_ number: String) -> UI? {
     guard AXValueGetValue(origin as! AXValue, .cgPoint, &point),
           AXValueGetValue(bounds as! AXValue, .cgSize, &size), mail.isActive else { return nil }
     let center = CGPoint(x: point.x + size.width/2, y: point.y + size.height/2)
-    for count in 1...1 {
-        for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
-            let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: center, mouseButton: .left)!
-            event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
-            event.post(tap: .cghidEventTap)
-            Thread.sleep(forTimeInterval: 0.04)
-        }
+    func previewVisible() -> Bool {
+        controls().contains { string($0,"AXValue").contains("PrivateMarker" + number) }
     }
-    Thread.sleep(forTimeInterval: 1)
-    report("PROBE draft preview", controls().contains { string($0,"AXValue").contains("PrivateMarker" + number) })
+    for _ in 0..<3 {
+        if previewVisible() { break }
+        for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: center, mouseButton: .left)!
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.flags = []
+            event.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+    guard previewVisible() else { return nil }
     key(36)
-    Thread.sleep(forTimeInterval: 5)
+    Thread.sleep(forTimeInterval: 4)
     let windows = read(app,"AXWindows") as? [UI] ?? []
     return windows.first { win in elements(win).contains {
         string($0,"AXIdentifier") == "Mail.subjectField" && string($0,"AXValue") == title
@@ -304,9 +309,15 @@ func observe(_ number: String) -> Int {
     guard let win = openDraft(number) else { settingsDump(); return -1 }
     let state = lockButton(win).flatMap { read($0,"AXValue") as? Int } ?? -1
     report("PROBE draft " + number + " lock", state)
-    for el in elements(win) where ["AXTextArea","AXStaticText","AXWebArea","AXCheckBox","AXAttachment"].contains(role(el)) {
-        report("PROBE draft control", role(el) + " " + uiLabel(el) + " " + String(string(el,"AXValue").prefix(60)))
+    let content = elements(win)
+    let visible = content.contains { string($0,"AXValue").contains("PrivateMarker" + number) }
+    report("PROBE draft body " + number, visible)
+    if number == "28" {
+        for el in content where ["AXImage", "AXGroup", "AXAttachment", "AXStaticText"].contains(role(el)) {
+            report("PROBE attachment", uiLabel(el) + " " + string(el,"AXValue"))
+        }
     }
+    guard visible else { return -1 }
     return state
 }
 func changeElsewhere(_ value: Int) {
@@ -320,12 +331,22 @@ func changeElsewhere(_ value: Int) {
     key(13,.maskCommand)
     Thread.sleep(forTimeInterval: 1)
 }
+var sequence: [Int] = []
 for desired in [1,0,1] {
     changeElsewhere(desired)
     let observed = observe("29")
-    if observed < 0 { break }
+    guard observed >= 0 else { exit(1) }
+    sequence.append(observed)
     key(13,.maskCommand)
-    Thread.sleep(forTimeInterval: 1)
+    Thread.sleep(forTimeInterval: 2)
+    draftCommand("check")
 }
+report("PROBE draft 29 sequence", sequence)
+if sequence == [1,0,1] { print("::warning::Draft lock followed the unrelated window (#29)") }
 let withAttachment = observe("28")
 report("PROBE attachment lock", withAttachment)
+guard withAttachment >= 0 else { exit(1) }
+key(13,.maskCommand)
+Thread.sleep(forTimeInterval: 2)
+guard !controls().contains(where: { string($0,"AXIdentifier") == "Mail.subjectField" }) else { exit(1) }
+report("PROBE attachment editor closed", true)

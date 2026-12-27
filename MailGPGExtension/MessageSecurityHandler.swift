@@ -126,6 +126,14 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
         log.info("encode called — shouldSign=\(shouldSign) shouldEncrypt=\(shouldEncrypt)")
 
+        // Record intent before either pass-through path. A plaintext autosave
+        // can replace Message-ID even when both security switches are off.
+        if message.state == .draft {
+            DraftEncryptionGuard.shared.observe(
+                context: composeContext.contextID, headers: message.headers,
+                encrypted: shouldEncrypt || composeContext.isEncrypted, saving: true)
+        }
+
         guard shouldSign || shouldEncrypt else {
             log.info("encode: no sign/encrypt requested — passing through unchanged")
             completionHandler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
@@ -356,9 +364,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     /// Extract a header value from raw RFC 2822 message data (case-insensitive).
     private nonisolated static func headerValue(_ name: String, in data: Data) -> String? {
-        let eoh = data.range(of: Data("\r\n\r\n".utf8))
-               ?? data.range(of: Data("\n\n".utf8))
-        let headerData = eoh.map { Data(data[..<$0.lowerBound]) } ?? data.prefix(4096)
+        let headerData = headerBlock(in: data)
         guard let headerStr = String(data: headerData, encoding: .utf8) else { return nil }
         let target = name.lowercased() + ":"
         for line in headerStr.components(separatedBy: "\n") {
@@ -412,8 +418,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     /// Return only the RFC 2822 header block. This stays small for normal mail and
     /// avoids decoding large message bodies just to decide whether MailGPG applies.
     private nonisolated static func headerBlock(in data: Data) -> Data.SubSequence {
-        let eohRange = data.range(of: Data("\r\n\r\n".utf8))
-                    ?? data.range(of: Data("\n\n".utf8))
+        let eohRange = MIMEBoundary.separator(in: data)
         return eohRange.map { data[..<$0.lowerBound] } ?? data.prefix(4096)
     }
 

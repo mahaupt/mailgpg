@@ -55,30 +55,7 @@ extension GPGServiceImpl {
     /// Split a raw RFC 2822 message into its header block (as String) and body (as Data).
     /// The separator between headers and body is either CRLFCRLF or LFLF.
     func splitMessage(_ data: Data) -> (headers: String, body: Data) {
-        // Find whichever blank-line sequence comes FIRST in the message.
-        // Trying "\r\n\r\n" before "\n\n" is wrong: if the headers use LF but the
-        // body contains CRLF content (e.g. quoted text from a decrypted Mailvelope
-        // message), we'd split at a CRLF blank line *inside the body* instead of
-        // the real "\n\n" header/body separator — corrupting the header/body split
-        // and causing lineEnding() to detect CRLF, which makes Mail.app crash.
-        let crlfSep = "\r\n\r\n".data(using: .utf8)!
-        let lfSep   = "\n\n".data(using: .utf8)!
-        let crlfRange = data.range(of: crlfSep)
-        let lfRange   = data.range(of: lfSep)
-
-        let splitRange: Range<Data.Index>?
-        switch (crlfRange, lfRange) {
-        case (let c?, let l?) where c.lowerBound <= l.lowerBound:
-            splitRange = c   // \r\n\r\n comes first (or ties — prefer the longer match)
-        case (_, let l?):
-            splitRange = l   // \n\n comes first
-        case (let c?, nil):
-            splitRange = c
-        case (nil, nil):
-            splitRange = nil
-        }
-
-        if let r = splitRange {
+        if let r = MIMEBoundary.separator(in: data) {
             return (String(data: data[..<r.lowerBound], encoding: .utf8) ?? "",
                     Data(data[r.upperBound...]))
         }
@@ -158,14 +135,13 @@ extension GPGServiceImpl {
         let origCT  = foldedHeaderValue("content-type", in: rawHeaders)
                    ?? "text/plain; charset=utf-8"
         let origCTE = foldedHeaderValue("content-transfer-encoding", in: rawHeaders)
-        let bodyStr = String(data: body, encoding: .utf8) ?? ""
 
         var entity = "Content-Type: \(origCT)\r\n"
         if let cte = origCTE {
             entity += "Content-Transfer-Encoding: \(cte)\r\n"
         }
-        entity += "\r\n" + bodyStr
-        return entity.data(using: .utf8) ?? body
+        entity += "\r\n"
+        return Data(entity.utf8) + body
     }
 
     /// Build the first MIME body part for a multipart/signed message — the content
@@ -180,7 +156,58 @@ extension GPGServiceImpl {
         if let cte = origCTE {
             part += "Content-Transfer-Encoding: \(cte)" + eol
         }
-        return Data((part + eol).utf8) + body
+        let safeBody = prepareSignedAttachments(in: body, contentType: origCT)
+        return Data((part + eol).utf8) + safeBody
+    }
+
+    /// Mail can encode CRLF as "=0D" followed by a local LF. Signing and SMTP
+    /// turn that LF into CRLF, so a receiver would decode two CR bytes.
+    /// Preserve the original file bytes before canonicalizing the signed part.
+    private func prepareSignedAttachments(in body: Data, contentType: String, depth: Int = 0) -> Data {
+        let type = contentType.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
+        guard depth < 16, type.hasPrefix("multipart/"),
+              type != "multipart/signed", type != "multipart/encrypted",
+              let boundary = headerParameter("boundary", in: contentType) else { return body }
+
+        // Keep delimiters, preamble, epilogue and unchanged siblings byte-for-byte.
+        var result = Data()
+        var cursor = body.startIndex
+        for part in MIMEBoundary.parts(in: body, boundary: boundary) {
+            guard let separator = MIMEBoundary.separator(in: part),
+                  let headers = String(data: part[..<separator.lowerBound], encoding: .utf8) else { continue }
+            let payload = part[separator.upperBound...]
+            let partType = foldedHeaderValue("content-type", in: headers) ?? "text/plain"
+            let encoding = foldedHeaderValue("content-transfer-encoding", in: headers)?.lowercased()
+            let replacement: Data
+            if partType.lowercased().hasPrefix("multipart/") {
+                let nested = prepareSignedAttachments(in: payload, contentType: partType, depth: depth + 1)
+                guard nested != payload else { continue }
+                replacement = part[..<separator.upperBound] + nested
+            } else {
+                guard encoding == "quoted-printable", isFileAttachment(headers, contentType: partType),
+                      let text = String(data: payload, encoding: .ascii) else { continue }
+                let bytes = decodeQuotedPrintableData(text)
+                let eol = lineEnding(in: headers)
+                var options: Data.Base64EncodingOptions = [.lineLength76Characters]
+                if eol == "\n" { options.insert(.endLineWithLineFeed) }
+                let updated = setHeader("Content-Transfer-Encoding", to: "base64", in: headers)
+                replacement = Data(updated.utf8) + part[separator] + bytes.base64EncodedData(options: options)
+            }
+            result.append(body[cursor..<part.startIndex])
+            result.append(replacement)
+            cursor = part.endIndex
+        }
+        guard cursor != body.startIndex else { return body }
+        result.append(body[cursor...])
+        return result
+    }
+
+    private func isFileAttachment(_ headers: String, contentType: String) -> Bool {
+        let disposition = foldedHeaderValue("content-disposition", in: headers) ?? ""
+        let kind = disposition.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces)
+        return kind.lowercased() == "attachment"
+            || disposition.range(of: #";\s*filename(?:\*\d*)?\*?\s*="#, options: [.regularExpression, .caseInsensitive]) != nil
+            || contentType.range(of: #";\s*name(?:\*\d*)?\*?\s*="#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     func buildSignedMessage(original: Data, signedPart: Data, signature: Data) -> Data {
@@ -373,14 +400,8 @@ extension GPGServiceImpl {
 
         if ct.lowercased().contains("multipart/"),
            let boundary = headerParameter("boundary", in: ct) {
-            let delim = "--" + boundary
-            let parts = body.components(separatedBy: delim)
-            guard parts.count >= 3 else { return nil }
-            for idx in 1..<(parts.count - 1) {
-                var piece = parts[idx]
-                // Strip the leading newline(s) after the boundary delimiter
-                while piece.first == "\r" || piece.first == "\n" { piece.removeFirst() }
-                let (partHeaders, partBodyData) = splitMessage(piece.data(using: .utf8) ?? Data())
+            for part in MIMEBoundary.parts(in: bodyData, boundary: boundary) {
+                let (partHeaders, partBodyData) = splitMessage(part)
                 let partCT = foldedHeaderValue("content-type", in: partHeaders) ?? "text/plain; charset=utf-8"
                 guard partCT.lowercased().hasPrefix("text/plain") else { continue }
                 let cte = foldedHeaderValue("content-transfer-encoding", in: partHeaders)
@@ -401,22 +422,15 @@ extension GPGServiceImpl {
         guard let str = String(data: data, encoding: .utf8) else { return data }
 
         // ── multipart/encrypted (RFC 3156) ───────────────────────────────────
-        let (headers, _) = splitMessage(data)
+        let (headers, body) = splitMessage(data)
         if let ct = foldedHeaderValue("content-type", in: headers),
            ct.lowercased().contains("multipart/encrypted"),
            let boundary = headerParameter("boundary", in: ct) {
-            let delim = "--" + boundary
-            let parts = str.components(separatedBy: delim)
-            // parts: [preamble, version-part, encrypted-part, epilogue]
-            if parts.count >= 3 {
-                let encPart = parts[2]
-                for sep in ["\r\n\r\n", "\n\n"] {
-                    if let bodyStart = encPart.range(of: sep) {
-                        let pgp = String(encPart[bodyStart.upperBound...])
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        return pgp.data(using: .utf8) ?? data
-                    }
-                }
+            let parts = MIMEBoundary.parts(in: body, boundary: boundary)
+            if parts.count == 2, let separator = MIMEBoundary.separator(in: parts[1]) {
+                let pgp = String(decoding: parts[1][separator.upperBound...], as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return Data(pgp.utf8)
             }
         }
 
@@ -479,23 +493,16 @@ extension GPGServiceImpl {
         var contentType = "text/plain; charset=utf-8"
         var contentTransferEncoding: String? = nil
         var subject: String? = nil
-        var body = plaintextStr
+        var body = plaintext
 
         // Check whether the decrypted content is itself a complete MIME entity.
-        for sep in ["\r\n\r\n", "\n\n"] {
-            if let range = plaintextStr.range(of: sep) {
-                let innerHeaders = String(plaintextStr[..<range.lowerBound])
-                if innerHeaders.lowercased().contains("content-type:") {
-                    if let ct = foldedHeaderValue("content-type", in: innerHeaders) {
-                        contentType = ct
-                    }
-                    contentTransferEncoding = foldedHeaderValue("content-transfer-encoding", in: innerHeaders)
-                    subject = foldedHeaderValue("subject", in: innerHeaders)
-                    body = String(plaintextStr[range.upperBound...])
-        log.info("decrypt: inner MIME entity detected")
-                }
-                break
-            }
+        if let separator = MIMEBoundary.separator(in: plaintext),
+           let innerHeaders = String(data: plaintext[..<separator.lowerBound], encoding: .utf8),
+           let type = foldedHeaderValue("content-type", in: innerHeaders) {
+            contentType = type
+            contentTransferEncoding = foldedHeaderValue("content-transfer-encoding", in: innerHeaders)
+            subject = foldedHeaderValue("subject", in: innerHeaders)
+            body = plaintext[separator.upperBound...]
         }
 
         // Build the reconstructed RFC 2822 message using the outer envelope headers,
@@ -515,14 +522,14 @@ extension GPGServiceImpl {
             headers += eol + "MIME-Version: 1.0"
         }
 
-        // Normalize the body to the same line-ending style as the outer headers so
-        // the reconstructed message has consistent endings. A mismatch (e.g. LF outer
-        // headers + CRLF body from GPG output) lets splitMessage() find a \r\n\r\n
-        // inside the quoted body when a reply is composed, corrupting the header split.
-        let normalizedBody = normalizeLineEndings(in: body, to: eol)
-
-        let fullMessage = headers + eol + eol + normalizedBody
+        // Match Mail's line endings for text without transcoding arbitrary bytes.
+        var fullMessage = Data((headers + eol + eol).utf8)
+        if contentTransferEncoding?.lowercased() != "binary", let text = String(data: body, encoding: .utf8) {
+            fullMessage.append(contentsOf: normalizeLineEndings(in: text, to: eol).utf8)
+        } else {
+            fullMessage.append(body)
+        }
         log.info("decrypt: reconstructed \(fullMessage.count) bytes (plaintext was \(plaintext.count) bytes)")
-        return fullMessage.data(using: .utf8) ?? plaintext
+        return fullMessage
     }
 }

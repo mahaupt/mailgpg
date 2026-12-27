@@ -4,9 +4,7 @@ import Foundation
 /// display text must never introduce address delimiters.
 nonisolated enum SenderAddress {
     static func extract(from data: Data) -> String? {
-        let separators = [Data([10, 10]), Data([13, 10, 13, 10])]
-        guard let end = separators.compactMap({ data.range(of: $0)?.lowerBound }).min()
-        else { return nil }
+        guard let end = MIMEBoundary.separator(in: data)?.lowerBound else { return nil }
 
         var field: String?
         var continuing = false

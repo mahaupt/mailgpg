@@ -712,6 +712,11 @@ final class ParsingTests: XCTestCase {
         )
     }
 
+    func testSenderStopsAtMixedHeaderSeparator() {
+        let data = Data("Subject: Hello\n\r\nFrom: body@example.org\r\n\r\nBody".utf8)
+        XCTAssertNil(svc.extractFromEmail(from: data))
+    }
+
     func testSingleFromMailbox() {
         for value in [
             #""alice@example.org" <alice@example.org>"#,

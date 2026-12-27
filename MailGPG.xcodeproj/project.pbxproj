@@ -18,10 +18,14 @@
 		1F795F862F712CED00FF6227 /* SystemStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F795F842F712CED00FF6227 /* SystemStatus.swift */; };
 		20B946972F6AAE4C0049A0F8 /* DecodeCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20B946962F6AAE4C0049A0F8 /* DecodeCache.swift */; };
 		20A946972F6AAE4C0049A0F8 /* SignedMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20A946962F6AAE4C0049A0F8 /* SignedMessage.swift */; };
+		D31EA2972F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31EA2962F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift */; };
+		D31EA1972F6AAE4C0049A0F8 /* MIMEBoundary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31EA1962F6AAE4C0049A0F8 /* MIMEBoundary.swift */; };
 		1FE946972F6AAE4C0049A0F8 /* SecurityStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FE946962F6AAE4C0049A0F8 /* SecurityStatus.swift */; };
 		BA2356A72F6AAE4C0049A0F8 /* SenderAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA2356A62F6AAE4C0049A0F8 /* SenderAddress.swift */; };
 		20B946982F6AAE4C0049A0F8 /* DecodeCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20B946962F6AAE4C0049A0F8 /* DecodeCache.swift */; };
 		20A946982F6AAE4C0049A0F8 /* SignedMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20A946962F6AAE4C0049A0F8 /* SignedMessage.swift */; };
+		D31EA2982F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31EA2962F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift */; };
+		D31EA1982F6AAE4C0049A0F8 /* MIMEBoundary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31EA1962F6AAE4C0049A0F8 /* MIMEBoundary.swift */; };
 		1FE946982F6AAE4C0049A0F8 /* SecurityStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FE946962F6AAE4C0049A0F8 /* SecurityStatus.swift */; };
 		BA2356A82F6AAE4C0049A0F8 /* SenderAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA2356A62F6AAE4C0049A0F8 /* SenderAddress.swift */; };
 		B865AAE3664A45DB8D022CEA /* TrustLevel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E740A487D0E04695BEC7B959 /* TrustLevel.swift */; };
@@ -85,6 +89,8 @@
 		1F795F902F714FF000FF6227 /* SECRETS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SECRETS.md; sourceTree = "<group>"; };
 		20B946962F6AAE4C0049A0F8 /* DecodeCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecodeCache.swift; sourceTree = "<group>"; };
 		20A946962F6AAE4C0049A0F8 /* SignedMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignedMessage.swift; sourceTree = "<group>"; };
+		D31EA2962F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftEncryptionGuard.swift; sourceTree = "<group>"; };
+		D31EA1962F6AAE4C0049A0F8 /* MIMEBoundary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIMEBoundary.swift; sourceTree = "<group>"; };
 		1FE946962F6AAE4C0049A0F8 /* SecurityStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityStatus.swift; sourceTree = "<group>"; };
 		BA2356A62F6AAE4C0049A0F8 /* SenderAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SenderAddress.swift; sourceTree = "<group>"; };
 		AABB0002AABB0002AABB0002 /* MailGPGTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MailGPGTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -155,6 +161,8 @@
 				1F795F842F712CED00FF6227 /* SystemStatus.swift */,
 				20B946962F6AAE4C0049A0F8 /* DecodeCache.swift */,
 				20A946962F6AAE4C0049A0F8 /* SignedMessage.swift */,
+				D31EA2962F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift */,
+				D31EA1962F6AAE4C0049A0F8 /* MIMEBoundary.swift */,
 				1FE946962F6AAE4C0049A0F8 /* SecurityStatus.swift */,
 				BA2356A62F6AAE4C0049A0F8 /* SenderAddress.swift */,
 				1F3247A72F69F9C000156831 /* GPGXPCError.swift */,
@@ -374,6 +382,8 @@
 				1F3247AA2F69F9C000156831 /* KeyInfo.swift in Sources */,
 				20B946972F6AAE4C0049A0F8 /* DecodeCache.swift in Sources */,
 				20A946972F6AAE4C0049A0F8 /* SignedMessage.swift in Sources */,
+				D31EA2972F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift in Sources */,
+				D31EA1972F6AAE4C0049A0F8 /* MIMEBoundary.swift in Sources */,
 				1FE946972F6AAE4C0049A0F8 /* SecurityStatus.swift in Sources */,
 				BA2356A72F6AAE4C0049A0F8 /* SenderAddress.swift in Sources */,
 				1F3247AB2F69F9C000156831 /* GPGXPCError.swift in Sources */,
@@ -388,6 +398,8 @@
 			files = (
 				20B946982F6AAE4C0049A0F8 /* DecodeCache.swift in Sources */,
 				20A946982F6AAE4C0049A0F8 /* SignedMessage.swift in Sources */,
+				D31EA2982F6AAE4C0049A0F8 /* DraftEncryptionGuard.swift in Sources */,
+				D31EA1982F6AAE4C0049A0F8 /* MIMEBoundary.swift in Sources */,
 				1FE946982F6AAE4C0049A0F8 /* SecurityStatus.swift in Sources */,
 				BA2356A82F6AAE4C0049A0F8 /* SenderAddress.swift in Sources */,
 				1F3247AD2F69F9C000156831 /* KeyInfo.swift in Sources */,

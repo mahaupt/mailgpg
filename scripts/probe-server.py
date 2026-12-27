@@ -31,6 +31,13 @@ def seed():
         smtp.send_message(msg)
     with imaplib.IMAP4(HOST, 3143) as imap:
         imap.login("alice", "probe-only")
+        # Mail may save locally while the new account is still discovering
+        # its mailboxes. Prepare only the folder, never the draft itself.
+        if imap.create("Drafts")[0] != "OK" or imap.subscribe("Drafts")[0] != "OK":
+            raise RuntimeError("Could not prepare Alice's Drafts mailbox")
+        if imap.select("Drafts", readonly=True) != ("OK", [b"0"]):
+            raise RuntimeError("Expected an empty, selectable Drafts mailbox")
+        print("PROBE empty Drafts mailbox ready")
         assert imap.select()[1] == [b"1"]
     print("PROBE fixture delivered via SMTP and checked via IMAP")
 
@@ -48,7 +55,7 @@ async def connect(reader, writer):
             while chunk := await source.read(16384):
                 if not inbound and imap:
                     tokens = chunk.split(maxsplit=2)
-                    if len(tokens) > 1 and tokens[1].upper() in b"LOGIN AUTHENTICATE NOOP UID FETCH SELECT EXAMINE IDLE LOGOUT LIST CAPABILITY STATUS ID NAMESPACE ENABLE".split():
+                    if len(tokens) > 1 and tokens[1].upper() in b"LOGIN AUTHENTICATE NOOP UID FETCH APPEND CREATE SELECT EXAMINE IDLE LOGOUT LIST CAPABILITY STATUS ID NAMESPACE ENABLE".split():
                         print("PROBE IMAP", tokens[1].upper().decode())
                 if closing.is_set() or dest.is_closing():
                     break

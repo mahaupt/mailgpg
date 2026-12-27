@@ -15,6 +15,16 @@ The script restores the listener, checks the working tree and verifies the final
 extension against the same requirement. Changes to the listener may require updating
 the exact source anchors in the build script. Release signing is independent of this job.
 
+Before account setup, GreenMail creates an empty Drafts mailbox for Alice.
+The probe subscribes to it and verifies that it is empty. Mail must save the
+actual draft. The probe uses a unique subject for each run. It polls Drafts and Bob's inbox
+once per second for up to 45 seconds each, checking the exact subject. If the
+draft is still pending after 15 seconds, it saves the same compose window once
+more. Missing drafts still fail the test. The relay logs IMAP command names
+including CREATE and APPEND without recording message contents.
+
+Run the offline polling tests with `python3 -B scripts/test_probe_imap.py`.
+
 Alice sends signed and encrypted mail to Bob. An independent GnuPG check
 fetches the delivery from Bob's IMAP inbox, checks the decryption key and
 Alice's signature, then compares the message text and exact CSV bytes.

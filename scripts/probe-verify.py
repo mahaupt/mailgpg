@@ -1,25 +1,14 @@
 import os
 import email
-import imaplib
 import subprocess
-import time
+import sys
 from email.policy import default
 from pathlib import Path
 
-
-def receive():
-    with imaplib.IMAP4("127.0.0.1", 3143) as client:
-        client.login("bob", "probe-only")
-        for _ in range(25):
-            client.select("INBOX", readonly=True)
-            nums = client.search(None, "ALL")[1][0].split()
-            if nums:
-                return client.fetch(nums[-1], "(RFC822)")[1][0][1]
-            time.sleep(1)
-    raise RuntimeError("Bob received no message")
+from probe_imap import receive
 
 
-raw = receive()
+raw = receive("bob", "INBOX", sys.argv[2])
 outer = email.message_from_bytes(raw, policy=default)
 print("PROBE received", outer.get_content_type())
 if outer.get_content_type() != "multipart/encrypted" or b"ProbeBody76231" in raw:

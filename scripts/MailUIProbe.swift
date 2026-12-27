@@ -233,8 +233,9 @@ guard let editor = controls().first(where: { role($0) == "AXWindow" && string($0
 else { exit(1) }
 report("PROBE compose extension", true)
 fillField(to, "To", "bob@probe.test")
-fillField(subject, "Subject", "ProbeOutbound76231")
-guard mail.isActive, string(subject,"AXValue") == "ProbeOutbound76231" else { exit(1) }
+let probeSubject = "ProbeOutbound" + UUID().uuidString.prefix(12)
+fillField(subject, "Subject", probeSubject)
+guard mail.isActive, string(subject,"AXValue") == probeSubject else { exit(1) }
 let pasteboard = NSPasteboard.general
 pasteboard.clearContents()
 pasteboard.setString("ProbeBody76231", forType: .string)
@@ -258,18 +259,36 @@ for option in toggles {
 }
 fflush(stdout)
 guard toggles.count == 2, toggles.allSatisfy({ read($0,"AXValue") as? Int == 1 }) else { exit(1) }
+func saveProbeDraft() {
+    guard mail.isActive, let focused = read(app, "AXFocusedWindow"), CFEqual(focused, editor),
+          string(subject, "AXValue") == probeSubject else {
+        fatalError("Expected the probe compose window before saving")
+    }
+    key(1, .maskCommand)
+}
+
 func probeCommand(_ mode: String) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     let root = ProcessInfo.processInfo.environment["PROBE_ROOT"]!
     let script = mode == "verify" ? "probe-verify.py" : "probe-drafts.py"
-    process.arguments = ["python3", root + "/scripts/" + script, mode]
+    process.arguments = ["python3", root + "/scripts/" + script, mode, probeSubject]
     try! process.run()
+    if mode == "save" {
+        // Keep the original IMAP poll running so the retry never resets its deadline.
+        let retryAt = ProcessInfo.processInfo.systemUptime + 15
+        while process.isRunning && ProcessInfo.processInfo.systemUptime < retryAt {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        if process.isRunning {
+            report("PROBE retry draft save", true)
+            saveProbeDraft()
+        }
+    }
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { exit(1) }
 }
-key(1, .maskCommand)
-Thread.sleep(forTimeInterval: 3)
+saveProbeDraft()
 probeCommand("save")
 guard let send = elements(editor).first(where: { string($0,"AXIdentifier") == "send" }),
       read(send,"AXEnabled") as? Bool == true else { settingsDump(); exit(1) }
@@ -385,7 +404,7 @@ guard let inbox = bobInbox(),
 else { fatalError("Bob's inbox unavailable") }
 Thread.sleep(forTimeInterval: 4)
 guard read(inbox,"AXSelected") as? Bool == true,
-      preview("ProbeOutbound76231", marker: "ProbeBody76231") else {
+      preview(probeSubject, marker: "ProbeBody76231") else {
     fatalError("Missing original delivery in Bob's inbox")
 }
 report("PROBE opened original delivery in Bob's inbox", true)

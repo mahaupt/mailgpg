@@ -26,22 +26,14 @@ extension GPGServiceImpl {
         var ownertrust = ""   // field[8]: explicitly-set owner trust — source of TrustLevel
         var expiry     = ""
         var activeUIDs: [(name: String, email: String)] = []
-        var allUIDs: [(name: String, email: String)] = []
+        var firstName: String?
+        var uidValidity: [String: TrustLevel] = [:]
 
         func flushKey() {
-            guard inKey, !fingerprint.isEmpty, !allUIDs.isEmpty else { return }
+            guard inKey, !fingerprint.isEmpty, let firstName else { return }
+            let primaryName = activeUIDs.first(where: { !$0.name.isEmpty })?.name ?? firstName
 
-            let chosenUIDs = activeUIDs.isEmpty ? allUIDs : activeUIDs
-            let primaryName = chosenUIDs.first(where: { !$0.name.isEmpty })?.name ?? chosenUIDs[0].name
-
-            var uniqueEmails: [String] = []
-            var seenEmails: Set<String> = []
-            for entry in chosenUIDs where !entry.email.isEmpty {
-                let lower = entry.email.lowercased()
-                if seenEmails.insert(lower).inserted {
-                    uniqueEmails.append(entry.email)
-                }
-            }
+            let uniqueEmails = activeUIDs.map { $0.email }
             let primaryEmail = uniqueEmails.first ?? ""
 
             let fp  = fingerprint
@@ -55,7 +47,7 @@ extension GPGServiceImpl {
             let validityLevel: TrustLevel = validity == "n" ? .none
                                           : TrustLevel(rawValue: validity) ?? .unknown
 
-            results.append(KeyInfo(
+            var key = KeyInfo(
                 fingerprint: fp,
                 keyID:       kid,
                 email:       primaryEmail,
@@ -66,12 +58,13 @@ extension GPGServiceImpl {
                 hasSecretKey: wantSecretKeys,
                 expiresAt:   expiryDate,
                 isRevoked:   validity == "r"
-            ))
+            )
+            key.uidValidity = uidValidity
+            results.append(key)
 
             inKey = false
             fingerprint = ""
             activeUIDs = []
-            allUIDs = []
         }
 
         for raw in output.components(separatedBy: "\n") {
@@ -91,7 +84,8 @@ extension GPGServiceImpl {
                 expiry      = f.count > 6 ? f[6] : ""
                 fingerprint = ""
                 activeUIDs  = []
-                allUIDs     = []
+                firstName = nil
+                uidValidity = [:]
 
             case "pub" where wantSecretKeys,
                  "sec" where !wantSecretKeys,
@@ -105,13 +99,22 @@ extension GPGServiceImpl {
                 fingerprint = f.count > 9 ? f[9] : ""
 
             case "uid" where inKey && !fingerprint.isEmpty:
-                let uidValidity = f.count > 1 ? f[1] : ""
-                let uid = f.count > 9 ? f[9] : ""
+                guard f.count > 9 else { continue }
+                let uidState = f[1]
+                let uid = f[9]
                 let parsed = parseUID(uid)
-                allUIDs.append(parsed)
-                if uidValidity != "r" && uidValidity != "e" {
-                    activeUIDs.append(parsed)
+                if firstName == nil { firstName = parsed.name }
+                guard !["r", "e", "i", "d"].contains(uidState) else { continue }
+                if let expiry = Double(f[6]), expiry > 0, expiry <= Date().timeIntervalSince1970 {
+                    continue
                 }
+                let address = (parsed.email.isEmpty ? uid : parsed.email)
+                    .trimmingCharacters(in: .whitespaces)
+                guard let email = SenderAddress.mailbox(address) else { continue }
+                guard uidValidity[email] == nil else { continue }
+                activeUIDs.append((parsed.name, address))
+                uidValidity[email] = uidState == "n" ? TrustLevel.none
+                    : TrustLevel(rawValue: uidState) ?? .unknown
 
             default: break
             }
@@ -269,21 +272,27 @@ extension GPGServiceImpl {
     /// updated `SecurityStatus` with the real `trustLevel` filled in.
     /// Falls back to `.unknown` for any key that can't be found locally.
     func enrichWithTrust(_ status: SecurityStatus) -> SecurityStatus {
-        func trust(forFingerprint fp: String) -> TrustLevel {
-            guard let fp = try? validatedKeyIdentifier(fp, fieldName: "fingerprint", allowShort: false)
-            else { return .unknown }
-            guard let (out, _, code) = try? gpg(["--list-keys", "--with-colons",
-                                                  "--fixed-list-mode", fp]),
-                  code == 0 else { return .unknown }
-            // Use validity (lsign/web-of-trust result) rather than ownertrust so the
-            // trust badge in the UI reflects whether the key has actually been verified.
-            return parseColonOutput(String(data: out, encoding: .utf8) ?? "",
-                                    wantSecretKeys: false).first?.validity ?? .unknown
+        // A full signing-subkey fingerprint also selects its primary key in GPG.
+        // Never fall back to the display UID from GOODSIG if this lookup fails.
+        func identities(for fingerprint: String) -> [String: TrustLevel] {
+            guard let fp = try? validatedKeyIdentifier(fingerprint, fieldName: "fingerprint", allowShort: false),
+                  let (out, _, code) = try? gpg(["--list-keys", "--with-colons",
+                                                 "--fixed-list-mode", fp]),
+                  code == 0, let listing = String(data: out, encoding: .utf8) else { return [:] }
+            let keys = parseColonOutput(listing, wantSecretKeys: false)
+            guard keys.count == 1, let key = keys.first, !key.isRevoked,
+                  key.expiresAt.map({ $0 > Date() }) ?? true else { return [:] }
+            return key.uidValidity ?? [:]
         }
+
         func enrich(_ signers: [Signer]) -> [Signer] {
-            signers.map { Signer(email: $0.email, keyID: $0.keyID,
-                                 fingerprint: $0.fingerprint,
-                                 trustLevel: trust(forFingerprint: $0.fingerprint)) }
+            signers.map { signer in
+                let addresses = identities(for: signer.fingerprint)
+                return Signer(email: signer.email, keyID: signer.keyID,
+                              fingerprint: signer.fingerprint,
+                              trustLevel: addresses[signer.email.lowercased()] ?? .unknown,
+                              uidValidity: addresses)
+            }
         }
         switch status {
         case .encrypted(let signers): return .encrypted(signers: enrich(signers))
@@ -292,20 +301,8 @@ extension GPGServiceImpl {
         }
     }
 
-    /// Extract the sender's email address from a raw RFC 2822 message's `From:` header.
-    /// Handles both `"Name <email>"` and plain `"email"` forms.
     func extractFromEmail(from data: Data) -> String? {
-        let str = String(data: data, encoding: .utf8) ?? ""
-        for line in str.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.lowercased().hasPrefix("from:") else { continue }
-            let value = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if let lt = value.firstIndex(of: "<"), let gt = value.firstIndex(of: ">"), lt < gt {
-                return String(value[value.index(after: lt)..<gt])
-            }
-            if value.contains("@") { return value }
-        }
-        return nil
+        SenderAddress.extract(from: data)
     }
 
     /// Extract the fingerprint from `[GNUPG:] IMPORT_OK <flags> <fingerprint>` status output.

@@ -2,6 +2,7 @@
 // MailGPG (host app only)
 
 import Foundation
+import Security
 
 /// The Mach service name both sides must agree on.
 /// Think of it like a port number — the extension dials this name,
@@ -38,12 +39,13 @@ final class GPGServiceListener: NSObject, NSXPCListenerDelegate {
         shouldAcceptNewConnection connection: NSXPCConnection
     ) -> Bool {
 
-        // Security check: only accept connections from our own extension.
-        // Without this, any app on the machine could ask us to run GPG.
-        guard isConnectionFromOurExtension(connection) else {
-            print("[GPGServiceListener] Rejected connection from unknown client")
+        // Let XPC enforce the requirement on this connection before dispatching
+        // messages. Looking up the peer by PID separately races process reuse.
+        guard let team = Self.signingTeam(), let requirement = Self.clientRequirement(team: team) else {
+            print("[GPGServiceListener] Missing or invalid host signing team")
             return false
         }
+        connection.setCodeSigningRequirement(requirement)
 
         // Tell XPC what protocol the remote side (extension) can call on us.
         connection.exportedInterface = NSXPCInterface(with: GPGXPCProtocol.self)
@@ -60,35 +62,26 @@ final class GPGServiceListener: NSObject, NSXPCListenerDelegate {
 
     // MARK: - Security validation
 
-    private func isConnectionFromOurExtension(_ connection: NSXPCConnection) -> Bool {
-        // We validate the connecting process by its code-signing identity.
-        // `processIdentifier` gives us the PID; we hand that to the Security
-        // framework which looks up the running process and checks its signature.
-        //
-        // Note: PID-based lookup has a theoretical TOCTOU race (the process
-        // could be replaced between connection and validation), but this is
-        // acceptable for validating our own extension on the same machine.
-        let requirement = """
+    private static func signingTeam() -> String? {
+        var running: SecCode?
+        var code: SecStaticCode?
+        var info: CFDictionary?
+        let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
+        guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
+              SecCodeCopyStaticCode(running, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, flags, &info) == errSecSuccess,
+              let info else { return nil }
+        return (info as NSDictionary)[kSecCodeInfoTeamIdentifier] as? String
+    }
+
+    static func clientRequirement(team: String) -> String? {
+        guard team.utf8.count == 10,
+              team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) })
+        else { return nil }
+        return """
             identifier "com.mahaupt.MailGPG.MailGPGExtension"
             and anchor apple generic
-            and certificate leaf[subject.OU] = "ZM4SAL8656"
+            and certificate leaf[subject.OU] = "\(team)"
             """
-        let pid = connection.processIdentifier
-
-        var secCode: SecCode?
-        let attrs = [kSecGuestAttributePid: pid] as CFDictionary
-
-        guard SecCodeCopyGuestWithAttributes(nil, attrs, [], &secCode) == errSecSuccess,
-              let code = secCode else {
-            return false
-        }
-
-        var secRequirement: SecRequirement?
-        guard SecRequirementCreateWithString(requirement as CFString, [], &secRequirement) == errSecSuccess,
-              let req = secRequirement else {
-            return false
-        }
-
-        return SecCodeCheckValidity(code, [], req) == errSecSuccess
     }
 }

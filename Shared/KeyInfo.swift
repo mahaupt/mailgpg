@@ -20,6 +20,9 @@ struct KeyInfo: Codable, Identifiable, Equatable {
     /// All active email addresses associated with this key (primary first).
     let emails: [String]
 
+    /// Calculated validity per active UID, keyed by normalized mailbox.
+    var uidValidity: [String: TrustLevel]?
+
     /// All known email addresses for this key, falling back to `email` when
     /// decoded from older data without `emails`.
     var allEmails: [String] {
@@ -71,6 +74,7 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         case keyID
         case email
         case emails
+        case uidValidity
         case name
         case trustLevel
         case validity
@@ -108,6 +112,7 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         fingerprint = try container.decode(String.self, forKey: .fingerprint)
         keyID = try container.decode(String.self, forKey: .keyID)
         email = try container.decode(String.self, forKey: .email)
+        uidValidity = try container.decodeIfPresent([String: TrustLevel].self, forKey: .uidValidity)
         let decodedEmails = try container.decodeIfPresent([String].self, forKey: .emails)
         emails = decodedEmails ?? (email.isEmpty ? [] : [email])
         name = try container.decode(String.self, forKey: .name)

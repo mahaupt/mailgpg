@@ -711,4 +711,63 @@ final class ParsingTests: XCTestCase {
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         )
     }
+
+    func testSingleFromMailbox() {
+        for value in [
+            #""alice@example.org" <alice@example.org>"#,
+            "Alice (office (team)) <alice@example.org>",
+            "=?UTF-8?Q?Alice?=\r\n\t<alice@example.org>",
+            "alice@example.org (office)"
+        ] {
+            let data = Data("From: \(value)\r\nSubject: Hello\r\n\r\nBody".utf8)
+            XCTAssertEqual(svc.extractFromEmail(from: data), "alice@example.org", value)
+        }
+        XCTAssertEqual(SenderAddress.mailbox("Änne <änne@example.org>"), "änne@example.org")
+        XCTAssertEqual(SenderAddress.mailbox(#""a,b"@example.org"#), #""a,b"@example.org"#)
+    }
+
+    func testAmbiguousOrMissingSenderIsRejected() {
+        for headers in [
+            "From: a@example.org, b@example.org",
+            "From: <a@example.org> <b@example.org>",
+            "From: a@example.org\nFROM: b@example.org",
+            "From: a@example.org <b@example.org>",
+            "From: <a@example.org> trailing",
+            "From: (unclosed <a@example.org>",
+            "Subject: no sender"
+        ] {
+            let data = Data("\(headers)\n\nFrom: body@example.org\r\n\r\n".utf8)
+            XCTAssertNil(svc.extractFromEmail(from: data), headers)
+        }
+    }
+
+    func testCachedAndVerifiedSenderUseActiveUIDValidity() throws {
+        let listing = """
+            sec:u:2048:1:AABBCCDD11223344:1600000000:::u:
+            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+            uid:u::::::::Primary <primary@example.org>:
+            uid:m::::::::Alias <alias@example.org>:
+            uid:r::::::::Revoked <old@example.org>:
+            uid:e::::::::Expired <expired@example.org>:
+            uid:i::::::::Invalid <invalid@example.org>:
+            """
+        let key = try XCTUnwrap(svc.parseColonOutput(listing, wantSecretKeys: true).first)
+        let signer = Signer(email: key.email, keyID: key.keyID, fingerprint: key.fingerprint,
+                            trustLevel: key.validity, uidValidity: key.uidValidity)
+        let raw = SecurityStatus.encrypted(signers: [signer])
+        let verified = raw.checkingSenderIdentity(from: "ALIAS@example.org")
+        let cached = SecurityStatus.outgoing(encrypted: true, signed: true, senderKey: key,
+                                             sender: "alias@example.org")
+        XCTAssertEqual(cached, verified)
+        guard case .encrypted(let signers) = verified else { return XCTFail("Missing signature") }
+        XCTAssertEqual(signers.first?.email, "alias@example.org")
+        XCTAssertEqual(signers.first?.trustLevel, .marginal)
+        for name in ["old", "expired", "invalid", "unknown"] {
+            guard case .signatureInvalid = raw.checkingSenderIdentity(from: name + "@example.org")
+            else { return XCTFail("Accepted inactive or unknown UID") }
+        }
+        let unsigned = SecurityStatus.outgoing(encrypted: true, signed: false, senderKey: key,
+                                               sender: key.email)
+        XCTAssertEqual(unsigned, .encrypted(signers: []))
+    }
 }

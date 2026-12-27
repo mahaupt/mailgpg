@@ -2,6 +2,7 @@
 // MailGPGTests
 
 import ServiceManagement
+import Security
 import XCTest
 @testable import MailGPG
 
@@ -110,5 +111,16 @@ final class HelperRegistrationTests: XCTestCase {
         XCTAssertNil(plist["ProgramArguments"])
         XCTAssertEqual(plist["KeepAlive"] as? Bool, true)
         XCTAssertEqual(plist["MachServices"] as? [String: Bool], [GPGServiceName: true])
+    }
+
+    func testXPCRequirementUsesHostTeam() throws {
+        XCTAssertNil(GPGServiceListener.clientRequirement(team: ""))
+        XCTAssertNil(GPGServiceListener.clientRequirement(team: "BAD\"TEAM00"))
+        let text = try XCTUnwrap(GPGServiceListener.clientRequirement(team: "ABC1234567"))
+        XCTAssertTrue(text.contains("ABC1234567"))
+        XCTAssertTrue(text.contains("com.mahaupt.MailGPG.MailGPGExtension"))
+        XCTAssertTrue(text.contains("anchor apple generic"))
+        var requirement: SecRequirement?
+        XCTAssertEqual(SecRequirementCreateWithString(text as CFString, [], &requirement), errSecSuccess)
     }
 }

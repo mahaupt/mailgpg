@@ -172,7 +172,7 @@ func uiLabel(_ el: UI) -> String {
     ["AXTitle","AXDescription","AXIdentifier"].map { string(el,$0) }.joined(separator:"|")
 }
 func settingsDump() {
-    for el in controls() where ["AXWindow","AXToolbar","AXRadioButton","AXCheckBox","AXRow","AXButton","AXSheet","AXStaticText"].contains(role(el)) {
+    for el in controls() where ["AXWindow","AXToolbar","AXRadioButton","AXCheckBox","AXRow","AXTextField","AXTextArea","AXButton","AXSheet","AXStaticText"].contains(role(el)) {
         report("SET " + role(el), uiLabel(el) + "|" + String(describing: read(el,"AXValue") ?? "" as CFString))
     }
 }
@@ -186,7 +186,7 @@ press(extensions)
 Thread.sleep(forTimeInterval: 2)
 func extensionToggle() -> UI? {
     guard let row = controls().first(where: { role($0) == "AXRow" && elements($0).contains {
-        string($0,"AXValue").hasPrefix("MailGPG 0.3.8 from MailGPG")
+        string($0,"AXValue") == "MailGPG"
     }}) else { return nil }
     return elements(row).first(where: { role($0) == "AXCheckBox" })
 }

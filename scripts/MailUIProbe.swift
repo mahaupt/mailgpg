@@ -77,7 +77,7 @@ func press(_ el: UI) {
     Thread.sleep(forTimeInterval: 1)
 }
 func click(_ title: String) {
-    guard let button = controls().first(where: { role($0) == "AXButton" && string($0,"AXTitle") == title }) else {
+    guard let button = controls().first(where: { role($0) == "AXButton" && (string($0,"AXTitle") == title || string($0,"AXDescription") == title) }) else {
         dumpUI()
         exit(1)
     }
@@ -110,10 +110,23 @@ func has(_ label: String) -> Bool {
     controls().contains { string($0,"AXDescription") == label || string($0,"AXTitle") == label }
 }
 func addAccount(_ user: String) {
+    if let address = controls().first(where: {
+        role($0) == "AXTextField" && string($0,"AXPlaceholderValue") == "user@example.com"
+    }) {
+        fillField(address, "Email Address:", user + "@probe.test")
+        click("Continue")
+        Thread.sleep(forTimeInterval: 4)
+    }
     let radios = controls().filter { role($0) == "AXRadioButton" }
-    guard radios.count == 6, let other = radios.last else { dumpUI(); exit(1) }
-    press(other)
-    click("Continue")
+    if radios.count == 6, let other = radios.last {
+        press(other)
+        click("Continue")
+    }
+    if let other = controls().first(where: {
+        role($0) == "AXButton" && string($0,"AXDescription").hasPrefix("Other")
+    }) {
+        press(other)
+    }
     fill("Name:", user.capitalized + " Probe")
     fill("Email Address:", user + "@probe.test")
     fill("Password:", "probe-only")
@@ -126,7 +139,7 @@ func addAccount(_ user: String) {
     fill("User Name:", user)
     fill("Password:", "probe-only")
     let servers = controls().filter { role($0) == "AXTextField" && string($0,"AXPlaceholderValue") == "mail.example.com" }
-    guard servers.count == 2 else { exit(1) }
+    guard servers.count == 2 else { dumpUI(); exit(1) }
     for server in servers { fillField(server,"Server","127.0.0.1") }
     click("Sign In")
     for _ in 0..<18 {

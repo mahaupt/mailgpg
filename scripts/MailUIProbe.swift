@@ -139,12 +139,10 @@ if has("User Name:") {
     if let sheet = controls().last(where: { role($0) == "AXSheet" }),
        elements(sheet).contains(where: { string($0,"AXValue") == "Mail Privacy Protection" }) {
         let options = elements(sheet)
-        for option in options {
-            report("Privacy " + role(option), ["AXTitle","AXDescription","AXValue","AXHelp"].map { string(option,$0) }.joined(separator:"|"))
-        }
-        if let protect = options.first(where: { item in
-            ["AXTitle","AXDescription","AXValue"].contains { string(item,$0) == "Protect Mail activity" }
-        }) { press(protect) }
+        // Mail 15 exposes the two privacy choices as untitled buttons.
+        let choices = options.filter { role($0) == "AXButton" && string($0,"AXTitle").isEmpty }
+        guard choices.count == 2 else { exit(1) }
+        press(choices[0])
         click("Continue")
     }
     if let getMail = controls().first(where: { string($0,"AXDescription") == "Get Mail" }) { press(getMail) }

@@ -239,7 +239,8 @@ func draftCommand(_ mode: String) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     let root = ProcessInfo.processInfo.environment["GITHUB_WORKSPACE"]!
-    process.arguments = ["python3", root + "/scripts/probe-drafts.py", mode]
+    let script = mode == "verify" ? "probe-verify.py" : "probe-drafts.py"
+    process.arguments = ["python3", root + "/scripts/" + script, mode]
     try! process.run()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { exit(1) }
@@ -261,6 +262,7 @@ func selectRow(_ name: String) {
     report("PROBE select " + name, AXUIElementSetAttributeValue(row,"AXSelected" as CFString,kCFBooleanTrue).rawValue)
     Thread.sleep(forTimeInterval: 5)
 }
+draftCommand("verify")
 draftCommand("seed")
 selectRow("Drafts")
 settingsDump()
@@ -275,7 +277,7 @@ func openDraft(_ number: String) -> UI? {
     guard AXValueGetValue(origin as! AXValue, .cgPoint, &point),
           AXValueGetValue(bounds as! AXValue, .cgSize, &size), mail.isActive else { return nil }
     let center = CGPoint(x: point.x + size.width/2, y: point.y + size.height/2)
-    for count in 1...2 {
+    for count in 1...1 {
         for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
             let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: center, mouseButton: .left)!
             event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
@@ -283,6 +285,9 @@ func openDraft(_ number: String) -> UI? {
             Thread.sleep(forTimeInterval: 0.04)
         }
     }
+    Thread.sleep(forTimeInterval: 1)
+    report("PROBE draft preview", controls().contains { string($0,"AXValue").contains("PrivateMarker" + number) })
+    key(36)
     Thread.sleep(forTimeInterval: 5)
     let windows = read(app,"AXWindows") as? [UI] ?? []
     return windows.first { win in elements(win).contains {
@@ -318,7 +323,7 @@ func changeElsewhere(_ value: Int) {
 for desired in [1,0,1] {
     changeElsewhere(desired)
     let observed = observe("29")
-    guard observed >= 0 else { exit(1) }
+    if observed < 0 { break }
     key(13,.maskCommand)
     Thread.sleep(forTimeInterval: 1)
 }

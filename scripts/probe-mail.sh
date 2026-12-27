@@ -25,7 +25,6 @@ swift "$GITHUB_WORKSPACE/scripts/MailUIProbe.swift"
 test -f fetched
 pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension
 pgrep -fl 'MailGPGExtension.appex/Contents/MacOS/MailGPGExtension'
-python3 "$GITHUB_WORKSPACE/scripts/probe-verify.py"
 if grep -q 'Traceback' server.log; then
   echo '::error::Local mail relay raised an exception'
   exit 1

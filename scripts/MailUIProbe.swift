@@ -128,13 +128,6 @@ func addAccount(_ user: String) {
         press(other)
         if !has("Name:") && has("Continue") { click("Continue") }
     }
-    if !has("Name:") {
-        for el in controls() where role(el) == "AXSheet" {
-            for item in elements(el) {
-                report("FORM " + role(item), uiLabel(item).replacingOccurrences(of: "\n", with: " ") + "|" + string(item,"AXPlaceholderValue"))
-            }
-        }
-    }
     fill("Name:", user.capitalized + " Probe")
     fill("Email Address:", user + "@probe.test")
     fill("Password:", "probe-only")
@@ -164,7 +157,7 @@ do {
     if let sheet = controls().last(where: { role($0) == "AXSheet" }),
        elements(sheet).contains(where: { string($0,"AXValue") == "Mail Privacy Protection" }) {
         let options = elements(sheet)
-        // Mail 15 exposes the two privacy choices as untitled buttons.
+        // Mail exposes the two privacy choices as untitled buttons.
         let choices = options.filter { role($0) == "AXButton" && string($0,"AXTitle").isEmpty }
         guard choices.count == 2 else { exit(1) }
         // These buttons do not implement AXPress. Click their reported bounds.
@@ -253,7 +246,11 @@ pasteboard.clearContents()
 pasteboard.writeObjects([file as NSURL])
 key(9, .maskCommand)
 Thread.sleep(forTimeInterval: 3)
-let toggles = elements(editor).filter { role($0) == "AXCheckBox" }
+// Mail 27 also exposes text formatting controls as checkboxes.
+let toggles = elements(editor).filter {
+    role($0) == "AXCheckBox" &&
+        ["unlock", "lock", "verified", "unverified"].contains(string($0,"AXDescription"))
+}
 for option in toggles {
     report("PROBE option", uiLabel(option))
     report("PROBE available", read(option,"AXEnabled") as? Bool ?? false)

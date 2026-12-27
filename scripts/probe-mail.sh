@@ -20,7 +20,7 @@ for i in {1..20}; do
 done
 grep 'PROBE ready' server.log
 launchctl print gui/$(id -u)/com.mahaupt.mailgpg | grep state || true
-trap '/usr/bin/log show --last 3m --info --style compact --predicate "process == \"MailGPG\" OR process == \"MailGPGExtension\"" | grep -Ei "xpc|gpg|key" | tail -25; kill "$gm" "$server" || true; cat server.log' EXIT
+trap '/usr/bin/log show --last 3m --info --style compact --predicate "process == \"MailGPG\" OR process == \"MailGPGExtension\"" | grep -Ei "signAndEncrypt|encode called|decode called|gpgservice|decrypt:|sign:|accepted connection" | tail -25; kill "$gm" "$server" || true; cat server.log' EXIT
 swift "$GITHUB_WORKSPACE/scripts/MailUIProbe.swift"
 test -f fetched
 pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension

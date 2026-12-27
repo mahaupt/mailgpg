@@ -235,11 +235,32 @@ for option in toggles {
 }
 settingsDump()
 guard toggles.count == 2, toggles.allSatisfy({ read($0,"AXValue") as? Int == 1 }) else { exit(1) }
+func draftCommand(_ mode: String) {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    let root = ProcessInfo.processInfo.environment["GITHUB_WORKSPACE"]!
+    process.arguments = ["python3", root + "/scripts/probe-drafts.py", mode]
+    try! process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { exit(1) }
+}
 key(1, .maskCommand)
 Thread.sleep(forTimeInterval: 3)
+draftCommand("save")
 guard let send = elements(editor).first(where: { string($0,"AXIdentifier") == "send" }),
       read(send,"AXEnabled") as? Bool == true else { settingsDump(); exit(1) }
 press(send)
 Thread.sleep(forTimeInterval: 5)
 
+settingsDump()
+
+func selectRow(_ name: String) {
+    guard let row = controls().first(where: { role($0) == "AXRow" && elements($0).contains {
+        string($0,"AXValue") == name
+    }}) else { settingsDump(); exit(1) }
+    report("PROBE select " + name, AXUIElementSetAttributeValue(row,"AXSelected" as CFString,kCFBooleanTrue).rawValue)
+    Thread.sleep(forTimeInterval: 5)
+}
+draftCommand("seed")
+selectRow("Drafts")
 settingsDump()

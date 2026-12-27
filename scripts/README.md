@@ -15,7 +15,9 @@ The script restores the listener, checks the working tree and verifies the final
 extension against the same requirement. Changes to the listener may require updating
 the exact source anchors in the build script. Release signing is independent of this job.
 
-The probe uses a unique subject for each run. It polls Drafts and Bob's inbox
+Before account setup, GreenMail creates an empty Drafts mailbox for Alice.
+The probe subscribes to it and verifies that it is empty. Mail must save the
+actual draft. The probe uses a unique subject for each run. It polls Drafts and Bob's inbox
 once per second for up to 45 seconds each, checking the exact subject. If the
 draft is still pending after 15 seconds, it saves the same compose window once
 more. Missing drafts still fail the test. The relay logs IMAP command names

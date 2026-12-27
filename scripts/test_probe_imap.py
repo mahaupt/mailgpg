@@ -12,6 +12,10 @@ class ProbeIMAPTests(unittest.TestCase):
         self.subject = "ProbeOutbound123"
         self.raw = b"Subject: ProbeOutbound123\r\n\r\nTest"
         self.elapsed = 0
+        # Keep simulated timing data out of the real Mail probe log.
+        log = patch("probe_imap.print")
+        log.start()
+        self.addCleanup(log.stop)
         clock = patch("probe_imap.time")
         self.addCleanup(clock.stop)
         timer = clock.start()

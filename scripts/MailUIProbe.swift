@@ -213,7 +213,7 @@ guard let editor = controls().first(where: { role($0) == "AXWindow" && string($0
       let subject = elements(editor).first(where: { string($0,"AXIdentifier") == "Mail.subjectField" })
 else { exit(1) }
 report("PROBE compose extension", true)
-fillField(to, "To", "alice@probe.test")
+fillField(to, "To", "bob@probe.test")
 fillField(subject, "Subject", "ProbeOutbound76231")
 guard mail.isActive, string(subject,"AXValue") == "ProbeOutbound76231" else { exit(1) }
 let pasteboard = NSPasteboard.general
@@ -221,12 +221,25 @@ pasteboard.clearContents()
 pasteboard.setString("ProbeBody76231", forType: .string)
 key(9, .maskCommand)
 Thread.sleep(forTimeInterval: 2)
-for option in elements(editor) where role(option) == "AXCheckBox" && ["verified","lock"].contains(string(option,"AXDescription")) {
-    if read(option,"AXValue") as? Int == 1 && read(option,"AXEnabled") as? Bool == true {
-        press(option)
-    }
+let file = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("probe.csv")
+try "id,name\n1,Alice\n".write(to: file, atomically: true, encoding: .utf8)
+pasteboard.clearContents()
+pasteboard.writeObjects([file as NSURL])
+key(9, .maskCommand)
+Thread.sleep(forTimeInterval: 3)
+let toggles = elements(editor).filter { role($0) == "AXCheckBox" }
+for option in toggles {
+    report("PROBE option", uiLabel(option))
+    report("PROBE available", read(option,"AXEnabled") as? Bool ?? false)
+    if read(option,"AXValue") as? Int == 0 && read(option,"AXEnabled") as? Bool == true { press(option) }
 }
+settingsDump()
+guard toggles.count == 2, toggles.allSatisfy({ read($0,"AXValue") as? Int == 1 }) else { exit(1) }
+key(1, .maskCommand)
+Thread.sleep(forTimeInterval: 3)
 guard let send = elements(editor).first(where: { string($0,"AXIdentifier") == "send" }),
       read(send,"AXEnabled") as? Bool == true else { settingsDump(); exit(1) }
 press(send)
 Thread.sleep(forTimeInterval: 5)
+
+settingsDump()

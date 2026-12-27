@@ -41,7 +41,7 @@ jobs:
             codesign --verify --strict --verbose "$bundle"
             codesign -dv --verbose=4 "$bundle" 2>&1 | grep -E 'Identifier=|Signature=|flags='
             codesign -dv "$bundle" 2>&1 | grep '^Signature=adhoc'
-            codesign -d --entitlements - "$bundle" 2>/dev/null | plutil -p -
+            codesign -d --entitlements - "$bundle"
           done
       - name: Check out UI probe
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -53,7 +53,7 @@ jobs:
       - name: Register ad hoc main build and test in Mail
         run: |
           sw_vers
-          ditto "$RUNNER_TEMP/derived/Build/Products/Release/MailGPG.app" /Applications/MailGPG.app
+          mv "$RUNNER_TEMP/derived/Build/Products/Release/MailGPG.app" /Applications/MailGPG.app
           codesign --verify --deep --strict --verbose /Applications/MailGPG.app
           open /Applications/MailGPG.app || echo "::warning::Opening MailGPG failed"
           sleep 3

@@ -86,4 +86,15 @@ let radios = controls().filter { role($0) == "AXRadioButton" }
 guard radios.count == 6, let other = radios.last else { dumpUI(); exit(1) }
 press(other)
 click("Continue")
+func fill(_ label: String, _ value: String) {
+    guard let field = controls().first(where: {
+        role($0) == "AXTextField" && string($0,"AXDescription") == label
+    }) else { dumpUI(); exit(1) }
+    report("Fill " + label, AXUIElementSetAttributeValue(field,"AXValue" as CFString,value as CFString).rawValue)
+}
+fill("Name:", "Alice Probe")
+fill("Email Address:", "alice@probe.test")
+fill("Password:", "probe-only")
+click("Sign In")
+Thread.sleep(forTimeInterval: 8)
 dumpUI()

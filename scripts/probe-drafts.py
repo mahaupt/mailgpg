@@ -4,11 +4,12 @@ import imaplib
 import os
 import subprocess
 import sys
-import time
 from email.message import EmailMessage
 from email.policy import SMTP
 from email.utils import formatdate, make_msgid
 from pathlib import Path
+
+from probe_imap import receive
 
 
 def encrypted_draft():
@@ -35,28 +36,20 @@ def encrypted_draft():
     return msg.as_bytes()
 
 
-with imaplib.IMAP4("127.0.0.1", 3143) as client:
-    client.login("alice", "probe-only")
-    if sys.argv[1] == "save":
-        for _ in range(10):
-            if client.select("Drafts", readonly=True)[0] == "OK":
-                ids = client.search(None, "ALL")[1][0].split()
-                if ids:
-                    raw = client.fetch(ids[-1], "(RFC822)")[1][0][1]
-                    msg = email.message_from_bytes(raw, policy=SMTP)
-                    parts = [p.get_payload(decode=True) for p in msg.walk() if not p.is_multipart()]
-                    print("PROBE saved draft", msg.get_content_type(),
-                          "body readable", any(b"ProbeBody76231" in p for p in parts),
-                          "CSV readable", Path("probe.csv").read_bytes() in parts)
-                    if any(b"ProbeBody76231" in p for p in parts):
-                        print("::warning::The saved draft contains readable message text")
-                    break
-            time.sleep(1)
-        else:
-            raise RuntimeError("No IMAP draft")
-    elif sys.argv[1] == "seed":
+if sys.argv[1] == "save":
+    raw = receive("alice", "Drafts", sys.argv[2])
+    msg = email.message_from_bytes(raw, policy=SMTP)
+    parts = [p.get_payload(decode=True) for p in msg.walk() if not p.is_multipart()]
+    readable = any(b"ProbeBody76231" in p for p in parts)
+    print("PROBE saved draft", msg.get_content_type(), "body readable", readable,
+          "CSV readable", Path("probe.csv").read_bytes() in parts)
+    if readable:
+        print("::warning::The saved draft contains readable message text")
+elif sys.argv[1] == "seed":
+    with imaplib.IMAP4("127.0.0.1", 3143, timeout=5) as client:
+        client.login("alice", "probe-only")
         result = client.append("Drafts", r"(\Draft)", None, encrypted_draft())
         if result[0] != "OK":
             raise RuntimeError("Could not append draft")
-    else:
-        raise ValueError("Expected save or seed")
+else:
+    raise ValueError("Expected save or seed")

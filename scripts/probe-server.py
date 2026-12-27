@@ -48,7 +48,7 @@ async def connect(reader, writer):
             while chunk := await source.read(16384):
                 if not inbound and imap:
                     tokens = chunk.split(maxsplit=2)
-                    if len(tokens) > 1 and tokens[1].upper() in b"LOGIN AUTHENTICATE NOOP UID FETCH SELECT EXAMINE IDLE LOGOUT LIST CAPABILITY STATUS ID NAMESPACE ENABLE".split():
+                    if len(tokens) > 1 and tokens[1].upper() in b"LOGIN AUTHENTICATE NOOP UID FETCH APPEND CREATE SELECT EXAMINE IDLE LOGOUT LIST CAPABILITY STATUS ID NAMESPACE ENABLE".split():
                         print("PROBE IMAP", tokens[1].upper().decode())
                 if closing.is_set() or dest.is_closing():
                     break

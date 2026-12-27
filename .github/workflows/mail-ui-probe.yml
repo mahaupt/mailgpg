@@ -31,6 +31,8 @@ jobs:
           echo "Testing commit $TEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
           sudo xcode-select -s /Applications/Xcode_27.3.app
           xcodebuild -version
+      - name: Test IMAP polling offline
+        run: python3 -B scripts/test_probe_imap.py
       - name: Build isolated Debug helper pinned to the ad hoc extension
         run: bash scripts/build-adhoc-probe.sh
       - name: Generate isolated test identities

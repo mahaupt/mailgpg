@@ -24,6 +24,27 @@ enum GPGXPCError: Int, Error {
     /// JSON encoding or decoding failed on one side of the bridge.
     case encodingFailed     = 5
 
+    case missingSecretKey = 6
+    case promptCancelled = 7
+    case agentUnavailable = 8
+    case incompleteMessage = 9
+    case integrityFailure = 10
+
+    /// Only fixed text is suitable for the diagnostics panel. Never include
+    /// GPG stderr, key IDs, sender addresses or message headers.
+    var decryptionAdvice: String {
+        switch self {
+        case .missingSecretKey: return "No matching private key. Check your private keys in GPG."
+        case .promptCancelled: return "Passphrase entry cancelled. Reopen the message to retry."
+        case .agentUnavailable: return "GPG agent unavailable. Check the agent and retry."
+        case .incompleteMessage: return "Missing or unreadable PGP data. Download the full message and retry."
+        case .integrityFailure: return "GPG rejected the message integrity check. Ask for a new copy."
+        case .hostAppNotRunning: return "MailGPG helper unavailable. Open MailGPG and retry."
+        case .gpgNotFound: return "GPG unavailable. Check your installation."
+        default: return "Decryption failed. Check your GPG setup and retry."
+        }
+    }
+
     /// Create an `NSError` suitable for sending through XPC.
     static func make(_ code: GPGXPCError, message: String? = nil) -> NSError {
         var info: [String: Any] = [:]

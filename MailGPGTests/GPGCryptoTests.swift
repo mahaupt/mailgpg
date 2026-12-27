@@ -72,6 +72,45 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertTrue(signers.isEmpty, "Encrypt-only message should have no signers")
     }
 
+    func testGatewayRoundTripsWithIsolatedKey() throws {
+        for inline in [true, false] {
+            let secret = "Gateway test äöü"
+            let input = inline ? secret : "Content-Type: text/plain; charset=utf-8\r\n\r\n" + secret
+            var args = ["--batch", "--trust-model", "always", "--recipient", homedir.fingerprint]
+            if inline { args.append("--armor") }
+            let (ciphertext, _, code) = try homedir.run(args + ["--encrypt"], input: Data(input.utf8))
+            XCTAssertEqual(code, 0)
+            let base64 = ciphertext.base64EncodedString(options: .lineLength76Characters)
+            let body = inline
+                ? "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n\(base64)\n--B\nContent-Type: application/octet-stream; name=PGPexch.htm.pgp\n\nplaceholder"
+                : "Content-Type: application/pgp-encrypted\n\nVersion: 1\n--B\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n\n\(base64)"
+            let message = Data("From: \(homedir.email)\nContent-Type: multipart/mixed; boundary=B\n\n--B\n\(body)\n--B--".utf8)
+            XCTAssertEqual(IncomingPGP.classify(message), .encrypted)
+            var result: Data?
+            svc.decrypt(data: message) { plaintext, _, error in
+                XCTAssertNil(error)
+                result = plaintext
+            }
+            let decoded = try XCTUnwrap(result)
+            XCTAssertTrue(String(decoding: decoded, as: UTF8.self).contains(secret))
+        }
+    }
+
+    func testMissingPrivateKeyDoesNotReturnPlaintext() throws {
+        let other = try TempGPGHomedir()
+        let (ciphertext, _, code) = try other.run(
+            ["--batch", "--armor", "--encrypt", "--recipient", other.fingerprint],
+            input: Data("Unrelated test key".utf8))
+        XCTAssertEqual(code, 0)
+        let message = Data("Content-Type: text/plain\n\n".utf8) + ciphertext
+        var failure: GPGXPCError?
+        svc.decrypt(data: message) { plaintext, _, error in
+            XCTAssertNil(plaintext)
+            failure = error.flatMap { GPGXPCError(nsError: $0) }
+        }
+        XCTAssertEqual(failure, .missingSecretKey)
+    }
+
     func testDecryptInlinePGPPreservesSurroundingText() throws {
         let fp = homedir.fingerprint
         let secret = "Inline secret body"

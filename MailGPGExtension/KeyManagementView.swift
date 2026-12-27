@@ -33,6 +33,7 @@ struct KeyManagementView: View {
 
 private struct MyKeysTab: View {
     @State private var keys: [KeyInfo] = []
+    @State private var overrides: [String: String] = [:]
     @State private var defaultFingerprint: String? = nil
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
@@ -50,10 +51,19 @@ private struct MyKeysTab: View {
                                        systemImage: "key.slash",
                                        description: Text("No GPG secret keys found on this device."))
             } else {
-                List(keys) { key in
-                    SecretKeyRow(key: key,
-                                 isDefault: key.fingerprint == defaultFingerprint,
-                                 onSelect: { setDefault(key.fingerprint) })
+                List {
+                    Section("Default key") {
+                        ForEach(keys) { key in
+                            SecretKeyRow(key: key,
+                                         isDefault: key.fingerprint == defaultFingerprint,
+                                         onSelect: { setDefault(key.fingerprint) })
+                        }
+                    }
+                    Section("Key by sender address") {
+                        ForEach(addresses, id: \.self) { address in
+                            senderPicker(address)
+                        }
+                    }
                 }
             }
         }
@@ -61,11 +71,37 @@ private struct MyKeysTab: View {
         .refreshable { await loadKeys() }
     }
 
+    private var addresses: [String] {
+        let known = keys.flatMap(\.allEmails).map { $0.lowercased() }
+        return Set(known).union(overrides.keys).sorted()
+    }
+
+    private func senderPicker(_ address: String) -> some View {
+        let choices = keys.filter { $0.isUsableSenderKey(at: Date()) && $0.matches(email: address) }
+        let selection = Binding<String>(
+            get: { overrides[address] ?? "" },
+            set: { value in
+                let fingerprint = value.isEmpty ? nil : value
+                overrides[address] = fingerprint
+                Task { await GPGService.shared.setSigningKey(fingerprint, for: address) }
+            })
+        return Picker(address, selection: selection) {
+            Text("Automatic").tag("")
+            if let saved = overrides[address], !choices.contains(where: { $0.fingerprint == saved }) {
+                Text("Unavailable · \(saved.suffix(16))").tag(saved)
+            }
+            ForEach(choices) { key in
+                Text("\(key.name) · \(key.fingerprint.suffix(16))").tag(key.fingerprint)
+            }
+        }
+    }
+
     private func loadKeys() async {
         isLoading = true
         errorMessage = nil
         do {
             keys = try await GPGService.shared.listSecretKeys()
+            overrides = await GPGService.shared.signingKeyOverrides()
             defaultFingerprint = await GPGService.shared.getDefaultSigningKey()
         } catch {
             errorMessage = error.localizedDescription

@@ -155,3 +155,23 @@ func xpcDecode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         throw GPGXPCError.make(.encodingFailed, message: "Decode failed: \(error)")
     }
 }
+
+/// The lock protects taking the continuation, never the resumed task.
+nonisolated final class OneShotRelay<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    private func take() -> CheckedContinuation<T, Error>? {
+        lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+    }
+
+    func resume(returning value: T) { take()?.resume(returning: value) }
+    func resume(throwing error: Error) { take()?.resume(throwing: error) }
+}

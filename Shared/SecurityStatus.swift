@@ -11,8 +11,9 @@ struct Signer: Equatable, Codable {
     let keyID: String
     /// Full 40-char hex fingerprint.
     let fingerprint: String
-    /// Owner-trust level of this key in the local GPG keychain.
+    /// Calculated validity of the displayed UID.
     let trustLevel: TrustLevel
+    var uidValidity: [String: TrustLevel]? = nil
     /// Convenience: true when trust is full or ultimate.
     var trusted: Bool { trustLevel == .full || trustLevel == .ultimate }
 }
@@ -34,6 +35,16 @@ enum SecurityStatus: Equatable, Codable {
 }
 
 extension SecurityStatus {
+    /// The sender's key may be present solely to encrypt the sent copy.
+    static func outgoing(encrypted: Bool, signed: Bool, senderKey: KeyInfo?, sender: String) -> SecurityStatus {
+        guard signed else { return encrypted ? .encrypted(signers: []) : .plain }
+        guard let key = senderKey else { return .signatureInvalid(reason: "Missing signing key") }
+        let signer = Signer(email: key.email, keyID: key.keyID, fingerprint: key.fingerprint,
+                            trustLevel: key.validity, uidValidity: key.uidValidity)
+        let status: SecurityStatus = encrypted ? .encrypted(signers: [signer]) : .signed(signers: [signer])
+        return status.checkingSenderIdentity(from: sender)
+    }
+
     func checkingSenderIdentity(from senderEmail: String?) -> SecurityStatus {
         let signers: [Signer]
         switch self {
@@ -49,10 +60,17 @@ extension SecurityStatus {
             return .signatureInvalid(
                 reason: "The signature cannot authenticate a message without one valid From address.")
         }
-        if signers.contains(where: {
-            $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sender
-        }) {
-            return self
+        let matches = signers.compactMap { signer -> Signer? in
+            guard let identities = signer.uidValidity else {
+                return signer.email.lowercased() == sender ? signer : nil
+            }
+            guard let validity = identities[sender] else { return nil }
+            return Signer(email: sender, keyID: signer.keyID, fingerprint: signer.fingerprint,
+                          trustLevel: validity)
+        }
+        if !matches.isEmpty {
+            if case .encrypted = self { return .encrypted(signers: matches) }
+            return .signed(signers: matches)
         }
 
         let signerAddresses = signers.map(\.email).filter { !$0.isEmpty }

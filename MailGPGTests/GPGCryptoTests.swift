@@ -322,4 +322,47 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertEqual(signers[0].email, homedir.email)
         XCTAssertFalse(signers[0].fingerprint.isEmpty)
     }
+
+    func testVerifySigningSubkeyWithSecondaryUID() throws {
+        let fp = homedir.fingerprint
+        let alias = "alias@example.org"
+        let uid = "Alias <\(alias)>"
+        func update(_ arguments: [String]) throws {
+            let (_, error, code) = try homedir.run(["--batch", "--pinentry-mode", "loopback",
+                                                    "--passphrase", ""] + arguments)
+            XCTAssertEqual(code, 0, error)
+        }
+        try update(["--quick-add-uid", fp, uid])
+        try update(["--quick-set-primary-uid", fp, "MailGPG Test <\(homedir.email)>"])
+        try update(["--quick-add-key", fp, "ed25519", "sign", "1d"])
+        let (listing, _, _) = try homedir.run(["--with-colons", "--with-subkey-fingerprint",
+                                              "--list-keys", fp])
+        let fingerprints = String(decoding: listing, as: UTF8.self).split(separator: "\n")
+            .filter { $0.hasPrefix("fpr:") }.compactMap { $0.split(separator: ":").last }
+        let subkey = String(try XCTUnwrap(fingerprints.last))
+        XCTAssertNotEqual(subkey, fp)
+        let data = Data("From: \(alias)\n\nTest".utf8)
+        let (signature, error, code) = try homedir.run(
+            ["--batch", "--local-user", subkey + "!", "--detach-sign"], input: data)
+        XCTAssertEqual(code, 0, error)
+
+        func verify() throws -> SecurityStatus {
+            var result: Data?
+            svc.verify(data: data, signature: signature) { value, error in
+                XCTAssertNil(error)
+                result = value
+            }
+            return try xpcDecode(SecurityStatus.self, from: XCTUnwrap(result))
+        }
+        let status = try verify()
+        guard case .signed(let raw) = status,
+              case .signed(let matched) = status.checkingSenderIdentity(from: alias)
+        else { return XCTFail("Signing subkey did not authenticate the alias") }
+        XCTAssertEqual(raw.first?.email, homedir.email)
+        XCTAssertEqual(matched.first?.fingerprint, subkey)
+        XCTAssertEqual(matched.first?.email, alias)
+        try update(["--quick-revoke-uid", fp, uid])
+        guard case .signatureInvalid = try verify().checkingSenderIdentity(from: alias)
+        else { return XCTFail("Revoked alias was accepted") }
+    }
 }

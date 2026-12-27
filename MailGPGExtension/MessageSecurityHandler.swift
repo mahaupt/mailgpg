@@ -315,14 +315,9 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 if let encodeCacheKey {
                     self.storeEncodeResult(encodeResult, for: encodeCacheKey)
                 }
-                let signer = signerKey.map {
-                    Signer(email: $0.email, keyID: $0.keyID,
-                           fingerprint: $0.fingerprint, trustLevel: $0.trustLevel)
-                }
-                let signers = signer.map { [$0] } ?? []
-                let status: SecurityStatus = shouldEncrypt
-                    ? .encrypted(signers: signers)
-                    : .signed(signers: signers)
+                let status = SecurityStatus.outgoing(
+                    encrypted: shouldEncrypt, signed: shouldSign, senderKey: signerKey,
+                    sender: senderEmail)
                 if let decoded = Self.makeDecodedMessage(data: body, status: status,
                                                          wasEncrypted: shouldEncrypt) {
                     self.decodeCache.store(decoded, for: Self.contentKey(encodedData.rawData))
@@ -379,57 +374,6 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             }
         }
         return nil
-    }
-
-    private nonisolated static func senderEmail(in data: Data) -> String? {
-        guard let separator = MIMEBoundary.separator(in: data) else { return nil }
-        let headerData = data[..<separator.lowerBound]
-        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
-        var fromValues: [String] = []
-        var currentValue: String?
-        for rawLine in headerText.components(separatedBy: "\n") {
-            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
-            if line.first == " " || line.first == "\t" {
-                if currentValue != nil {
-                    currentValue = currentValue.map {
-                        $0 + " " + line.trimmingCharacters(in: .whitespaces)
-                    }
-                }
-                continue
-            }
-            if let currentValue { fromValues.append(currentValue) }
-            currentValue = nil
-            if line.lowercased().hasPrefix("from:") {
-                currentValue = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            }
-        }
-        if let currentValue { fromValues.append(currentValue) }
-        guard fromValues.count == 1 else { return nil }
-
-        let decoded = decodeMIMEWords(fromValues[0])
-        let addressCandidate: String
-        if let start = decoded.firstIndex(of: "<"),
-           let end = decoded[start...].firstIndex(of: ">"),
-           start < end {
-            addressCandidate = String(decoded[decoded.index(after: start)..<end])
-        } else {
-            addressCandidate = decoded.trimmingCharacters(in: .whitespaces)
-        }
-        let pattern = #"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)*"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-        let allMatches = regex.matches(in: decoded, range: NSRange(decoded.startIndex..., in: decoded))
-        guard allMatches.count == 1, let fullRange = Range(allMatches[0].range, in: decoded) else {
-            return nil
-        }
-        let address = String(decoded[fullRange])
-        let range = NSRange(addressCandidate.startIndex..., in: addressCandidate)
-        let matches = regex.matches(in: addressCandidate, range: range)
-        guard matches.count == 1,
-              matches[0].range == range,
-              address.caseInsensitiveCompare(addressCandidate) == .orderedSame else { return nil }
-        return address.lowercased()
     }
 
     /// Decode RFC 2047 encoded words (e.g. `=?UTF-8?Q?verschl=C3=BCsselter?=`) in a header value.
@@ -527,7 +471,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     private static func verify(_ data: Data, finish: @escaping (MEDecodedMessage?) -> Void) async {
         guard let message = SignedMessage(data) else { finish(nil); return }
-        let sender = senderEmail(in: data)
+        let sender = SenderAddress.extract(from: data)
         await GPGService.shared.verify(message) { reply in
             let status: SecurityStatus
             switch reply {
@@ -547,7 +491,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         await GPGService.shared.decrypt(data: data) { reply in
             do {
                 let (plaintext, rawStatus) = try reply.get()
-                let status = rawStatus.checkingSenderIdentity(from: Self.senderEmail(in: data))
+                let status = rawStatus.checkingSenderIdentity(from: SenderAddress.extract(from: data))
                 // Check for protected subject (RFC 3156 / Memory Hole):
                 // if the outer subject is a placeholder like "..." and the
                 // decrypted message has a real subject, show it via banner.

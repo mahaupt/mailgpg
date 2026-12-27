@@ -69,9 +69,8 @@ extension GPGServiceImpl {
 
     /// Split a header block into lines, stripping any trailing CR from each line.
     private func headerLines(from headers: String) -> [String] {
-        headers.components(separatedBy: "\n").map {
-            $0.hasSuffix("\r") ? String($0.dropLast()) : $0
-        }
+        // Swift treats CRLF as a single Character. Normalize before splitting.
+        headers.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
     }
 
     /// Remove a named header (and any folded continuation lines) from a header block.

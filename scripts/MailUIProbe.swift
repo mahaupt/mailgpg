@@ -233,7 +233,6 @@ for option in toggles {
     report("PROBE available", read(option,"AXEnabled") as? Bool ?? false)
     if read(option,"AXValue") as? Int == 0 && read(option,"AXEnabled") as? Bool == true { press(option) }
 }
-settingsDump()
 guard toggles.count == 2, toggles.allSatisfy({ read($0,"AXValue") as? Int == 1 }) else { exit(1) }
 func draftCommand(_ mode: String) {
     let process = Process()
@@ -253,7 +252,6 @@ guard let send = elements(editor).first(where: { string($0,"AXIdentifier") == "s
 press(send)
 Thread.sleep(forTimeInterval: 5)
 
-settingsDump()
 
 func selectRow(_ name: String) {
     guard let row = controls().first(where: { role($0) == "AXRow" && elements($0).contains {
@@ -265,7 +263,6 @@ func selectRow(_ name: String) {
 draftCommand("verify")
 draftCommand("seed")
 selectRow("Drafts")
-settingsDump()
 
 func openDraft(_ number: String) -> UI? {
     let title = "DraftProbe" + number
@@ -350,3 +347,28 @@ key(13,.maskCommand)
 Thread.sleep(forTimeInterval: 2)
 guard !controls().contains(where: { string($0,"AXIdentifier") == "Mail.subjectField" }) else { exit(1) }
 report("PROBE attachment editor closed", true)
+
+// Observe delivery without touching the reopened draft's text or padlock.
+// Both identities and the SMTP service exist only in this runner.
+changeElsewhere(0)
+let finalState = observe("29")
+guard finalState >= 0 else { exit(1) }
+if finalState == 0 {
+    guard let draft = controls().first(where: {
+        role($0) == "AXWindow" && elements($0).contains {
+            string($0,"AXIdentifier") == "Mail.subjectField" && string($0,"AXValue") == "DraftProbe29"
+        }
+    }), let sendDraft = elements(draft).first(where: { string($0,"AXIdentifier") == "send" }),
+        read(sendDraft,"AXEnabled") as? Bool == true else { settingsDump(); exit(1) }
+    press(sendDraft)
+    Thread.sleep(forTimeInterval: 3)
+    // Never dismiss a warning that protects against plaintext delivery.
+    if elements(draft).contains(where: { role($0) == "AXSheet" }) {
+        report("PROBE draft 29 send sheet", true)
+        settingsDump()
+        exit(1)
+    }
+    draftCommand("delivery")
+} else {
+    print("PROBE draft 29 retained encryption. Skipping unprotected delivery probe.")
+}

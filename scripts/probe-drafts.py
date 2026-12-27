@@ -37,6 +37,24 @@ def encrypted_draft(number):
 
 
 with imaplib.IMAP4("127.0.0.1", 3143) as client:
+    if sys.argv[1] == "delivery":
+        client.login("bob", "probe-only")
+        for _ in range(30):
+            client.select("INBOX", readonly=True)
+            ids = client.search(None, "SUBJECT", "DraftProbe29")[1][0].split()
+            if ids:
+                raw = client.fetch(ids[-1], "(RFC822)")[1][0][1]
+                msg = email.message_from_bytes(raw, policy=SMTP)
+                readable = any(b"PrivateMarker29" in (part.get_payload(decode=True) or b"")
+                               for part in msg.walk() if part.get_content_maintype() == "text")
+                print("PROBE draft 29 delivery", msg.get_content_type(), "readable", readable)
+                if readable:
+                    print("::warning::Bob received the formerly encrypted draft in plaintext (#29)")
+                elif msg.get_content_type() != "multipart/encrypted":
+                    raise RuntimeError("Could not classify delivery")
+                sys.exit(0)
+            time.sleep(1)
+        raise RuntimeError("No matching draft in Bob's inbox")
     client.login("alice", "probe-only")
     if sys.argv[1] == "save":
         for _ in range(10):
@@ -49,10 +67,12 @@ with imaplib.IMAP4("127.0.0.1", 3143) as client:
                     print("PROBE saved draft", msg.get_content_type(),
                           "body readable", any(b"ProbeBody76231" in p for p in parts),
                           "CSV readable", Path("probe.csv").read_bytes() in parts)
+                    if any(b"ProbeBody76231" in p for p in parts):
+                        print("::warning::The saved draft contains readable message text")
                     break
             time.sleep(1)
         else:
-            print("PROBE no IMAP draft", client.list())
+            raise RuntimeError("No IMAP draft")
     elif sys.argv[1] == "check":
         client.select("Drafts", readonly=True)
         ids = client.search(None, "SUBJECT", "DraftProbe29")[1][0].split()

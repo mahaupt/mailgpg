@@ -26,34 +26,20 @@ jobs:
           xcode=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           xcodebuild -version
-      - name: Build unmodified main with ad hoc identities
-        working-directory: source
-        run: |
-          set -euo pipefail
-          xcodebuild build -quiet -project MailGPG.xcodeproj -scheme MailGPG -configuration Release \
-            -derivedDataPath "$RUNNER_TEMP/derived" -destination 'platform=macOS,arch=arm64' \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
-            PROVISIONING_PROFILE_SPECIFIER= PROVISIONING_PROFILE= \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES
-          git diff --exit-code HEAD
-          app="$RUNNER_TEMP/derived/Build/Products/Release/MailGPG.app"
-          for bundle in "$app" "$app/Contents/PlugIns/MailGPGExtension.appex"; do
-            codesign --verify --strict --verbose "$bundle"
-            codesign -dv --verbose=4 "$bundle" 2>&1 | grep -E 'Identifier=|Signature=|flags='
-            codesign -dv "$bundle" 2>&1 | grep '^Signature=adhoc'
-            codesign -d --entitlements - "$bundle"
-          done
       - name: Check out UI probe
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           path: probe
+      - name: Build isolated Debug helper pinned to the ad hoc extension
+        working-directory: source
+        run: bash ../probe/scripts/build-adhoc-probe.sh
       - name: Generate isolated test identities
         run: bash probe/scripts/probe-keys.sh
-      - name: Register ad hoc main build and test in Mail
+      - name: Register isolated ad hoc build and test in Mail
         run: |
           sw_vers
-          mv "$RUNNER_TEMP/derived/Build/Products/Release/MailGPG.app" /Applications/MailGPG.app
+          mv "$RUNNER_TEMP/derived/Build/Products/Debug/MailGPG.app" /Applications/MailGPG.app
           codesign --verify --deep --strict --verbose /Applications/MailGPG.app
           open /Applications/MailGPG.app || echo "::warning::Opening MailGPG failed"
           sleep 3

@@ -411,13 +411,13 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     func decodedMessage(forMessageData data: Data) -> MEDecodedMessage? {
         guard let kind = IncomingPGP.classify(data) else { return nil }
-        let isEncrypted = kind == .encrypted
+        let isEncrypted = kind != .signed
         do {
             // Decryption may involve an interactive passphrase prompt.
             return try decodeCache.decode(key: Self.contentKey(data), timeout: isEncrypted ? 60 : 5) { finish in
                 Task.detached {
                     if isEncrypted {
-                        await Self.decrypt(data, finish: finish)
+                        await Self.decrypt(data, mixedInline: kind == .mixedInline, finish: finish)
                     } else {
                         await Self.verify(data, finish: finish)
                     }
@@ -447,7 +447,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         }
     }
 
-    private static func decrypt(_ data: Data, finish: @escaping (MEDecodedMessage?) -> Void) async {
+    private static func decrypt(_ data: Data, mixedInline: Bool, finish: @escaping (MEDecodedMessage?) -> Void) async {
         await GPGService.shared.decrypt(data: data) { reply in
             do {
                 let (plaintext, rawStatus) = try reply.get()
@@ -458,7 +458,11 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 let outerSubject = Self.headerValue("subject", in: data)
                 let innerSubject = Self.headerValue("subject", in: plaintext)
                 let banner: MEDecodedMessageBanner?
-                if let inner = innerSubject,
+                if mixedInline {
+                    banner = MEDecodedMessageBanner(
+                        title: "Only the framed PGP block was decrypted. Any signature applies only to that block.",
+                        primaryActionTitle: "", dismissable: false)
+                } else if let inner = innerSubject,
                    let outer = outerSubject,
                    outer == "..." && inner != outer {
                     banner = MEDecodedMessageBanner(

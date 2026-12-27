@@ -433,7 +433,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 guard let message = SignedMessage(data) else { throw GPGXPCError.make(.incompleteMessage) }
                 try fetch(id)
                 verify(data: message.verificationData, signature: message.signature, reply: reply)
-            case .encrypted:
+            case .encrypted, .mixedInline:
                 try fetch(id)
                 decrypt(data: data) { _, status, error in reply(status, error) }
             }

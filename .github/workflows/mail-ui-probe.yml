@@ -1,0 +1,56 @@
+name: Apple Mail E2E
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mail-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Ad hoc MailGPG on macOS
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      TEST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out the exact revision under test
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.TEST_SHA }}
+          persist-credentials: false
+      - name: Verify revision and select compiler
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          echo "Testing commit $TEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          xcodebuild -version
+      - name: Build isolated Debug helper pinned to the ad hoc extension
+        run: bash scripts/build-adhoc-probe.sh
+      - name: Generate isolated test identities
+        run: bash scripts/probe-keys.sh
+      - name: Register isolated ad hoc build and test in Mail
+        run: |
+          sw_vers
+          mv "$RUNNER_TEMP/derived/Build/Products/Debug/MailGPG.app" /Applications/MailGPG.app
+          codesign --verify --deep --strict --verbose /Applications/MailGPG.app
+          open /Applications/MailGPG.app || echo "::warning::Opening MailGPG failed"
+          sleep 3
+          pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension || true
+          export PROBE_ROOT="$GITHUB_WORKSPACE"
+          bash scripts/probe-mail.sh
+      - name: Inspect registration, processes and XPC results
+        if: failure()
+        run: |
+          pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension || true
+          launchctl print gui/$(id -u)/com.mahaupt.mailgpg | grep -E 'state =|pid =|last exit' || true
+          pgrep -fl '/Applications/MailGPG.app/Contents/' || true
+          /usr/bin/log show --last 10m --info --style compact \
+            --predicate 'process == "MailGPGExtension" OR process == "MailGPG" OR (eventMessage CONTAINS[c] "mahaupt" AND process IN {"amfid","taskgated-helper","syspolicyd","launchd","smd","pkd"})' \
+            | grep -Ei 'invalid|register|approval|failed|rejected|refused|denied|error|signing team|gpgservice|signAndEncrypt|signature|entitlement|key lookup|XPC connection' | tail -60 || true

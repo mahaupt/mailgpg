@@ -306,14 +306,27 @@ actor GPGService {
         Self.defaults?.set(pins.values, forKey: Self.pinnedKeysDefault)
     }
 
-    func signingKeyOverrides() -> [String: String] {
-        Self.defaults?.dictionary(forKey: "signingKeysByAddress") as? [String: String] ?? [:]
+    func senderOverrides(for use: KeyInfo.SenderUse) -> [String: String] {
+        // Existing address choices applied to both operations. Keep them until
+        // the user explicitly changes either picker.
+        if use == .sentCopy,
+           let saved = Self.defaults?.dictionary(forKey: "sentCopyKeysByAddress") as? [String: String] {
+            return saved
+        }
+        return Self.defaults?.dictionary(forKey: "signingKeysByAddress") as? [String: String] ?? [:]
     }
 
-    func setSigningKey(_ fingerprint: String?, for address: String) {
-        var overrides = signingKeyOverrides()
+    func setSenderKey(_ fingerprint: String?, for address: String, use: KeyInfo.SenderUse) {
+        var overrides = senderOverrides(for: use)
         overrides[address.lowercased()] = fingerprint
-        Self.defaults?.set(overrides, forKey: "signingKeysByAddress")
+        if use == .signing {
+            if Self.defaults?.object(forKey: "sentCopyKeysByAddress") == nil {
+                Self.defaults?.set(senderOverrides(for: .sentCopy), forKey: "sentCopyKeysByAddress")
+            }
+            Self.defaults?.set(overrides, forKey: "signingKeysByAddress")
+        } else {
+            Self.defaults?.set(overrides, forKey: "sentCopyKeysByAddress")
+        }
     }
 
     func getDefaultSigningKey() -> String? {

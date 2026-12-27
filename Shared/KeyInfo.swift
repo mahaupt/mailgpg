@@ -37,9 +37,24 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         return allEmails.contains { $0.lowercased() == normalized }
     }
 
+    enum SenderUse: Hashable { case signing, sentCopy }
+
+    // GPG reports usable capabilities across the primary key and its subkeys.
+    // Secret listings may also contain unavailable private-key stubs.
+    struct Capabilities: Codable, Equatable {
+        var sign = false
+        var encrypt = false
+        var decrypt = false
+    }
+
+    let capabilities: Capabilities
+
+    private func isActive(at now: Date) -> Bool {
+        !fingerprint.isEmpty && !isRevoked && (expiresAt.map { $0 > now } ?? true)
+    }
+
     func canEncryptTo(_ address: String) -> Bool {
-        !fingerprint.isEmpty && !isRevoked && (expiresAt.map { $0 > Date() } ?? true)
-            && matches(email: address)
+        capabilities.encrypt && isActive(at: Date()) && matches(email: address)
     }
 
     /// Human-readable name from the key's User ID packet.
@@ -56,7 +71,7 @@ struct KeyInfo: Codable, Identifiable, Equatable {
     var trusted: Bool { validity == .full || validity == .ultimate }
 
     /// Whether a secret (private) key is available for this fingerprint.
-    /// `true` means we can sign or decrypt with this key.
+    /// Individual operations still require the corresponding capability.
     let hasSecretKey: Bool
 
     /// Expiry date, or `nil` if the key never expires.
@@ -81,6 +96,7 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         case hasSecretKey
         case expiresAt
         case isRevoked
+        case capabilities
     }
 
     init(
@@ -93,7 +109,8 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         validity: TrustLevel,
         hasSecretKey: Bool,
         expiresAt: Date?,
-        isRevoked: Bool
+        isRevoked: Bool,
+        capabilities: Capabilities
     ) {
         self.fingerprint = fingerprint
         self.keyID = keyID
@@ -105,6 +122,7 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         self.hasSecretKey = hasSecretKey
         self.expiresAt = expiresAt
         self.isRevoked = isRevoked
+        self.capabilities = capabilities
     }
 
     init(from decoder: Decoder) throws {
@@ -120,15 +138,33 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         validity = try container.decode(TrustLevel.self, forKey: .validity)
         hasSecretKey = try container.decode(Bool.self, forKey: .hasSecretKey)
         expiresAt = try container.decodeIfPresent(Date.self, forKey: .expiresAt)
+        capabilities = try container.decodeIfPresent(Capabilities.self, forKey: .capabilities) ?? Capabilities()
         isRevoked = try container.decode(Bool.self, forKey: .isRevoked)
     }
 
-    func isUsableSenderKey(at now: Date) -> Bool {
-        hasSecretKey && !fingerprint.isEmpty && !isRevoked && (expiresAt.map { $0 > now } ?? true)
+    func supports(_ use: SenderUse, at now: Date = Date()) -> Bool {
+        guard hasSecretKey, isActive(at: now) else { return false }
+        switch use {
+        case .signing: return capabilities.sign
+        case .sentCopy: return capabilities.encrypt && capabilities.decrypt
+        }
+    }
+
+    /// Compose annotations can outlive a change in the local keyring.
+    static func validateRecipients(_ recipients: [String: String], against keys: [KeyInfo]) throws {
+        for (address, fingerprint) in recipients {
+            guard keys.contains(where: {
+                $0.fingerprint.caseInsensitiveCompare(fingerprint) == .orderedSame && $0.canEncryptTo(address)
+            }) else {
+                throw GPGXPCError.make(.keyNotFound, message:
+                    "The encryption key for \(address) is no longer usable. Check Manage Keys and try again.")
+            }
+        }
     }
 
     /// Never change an explicit identity silently, even when its key disappears.
-    static func selectSigningKey(
+    static func selectSenderKey(
+        for use: SenderUse,
         from keys: [KeyInfo],
         senderEmail: String,
         defaultFingerprint: String?,
@@ -136,7 +172,7 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         now: Date = Date()
     ) -> KeyInfo? {
         let address = senderEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let matches = keys.filter { $0.isUsableSenderKey(at: now) && $0.matches(email: address) }
+        let matches = keys.filter { $0.supports(use, at: now) && $0.matches(email: address) }
         if let preferred = overrides[address] {
             return matches.first { $0.fingerprint.caseInsensitiveCompare(preferred) == .orderedSame }
         }
@@ -185,6 +221,13 @@ struct RecipientPins {
 nonisolated struct EncryptionRecipients {
     let visible: [String]
     let hidden: [String]
+
+    static let signingOnly = EncryptionRecipients()
+
+    private init() {
+        visible = []
+        hidden = []
+    }
 
     init(keys: [String: String], visibleAddresses: Set<String>, sender: String) {
         var publicKeys: Set<String> = [sender.uppercased()]

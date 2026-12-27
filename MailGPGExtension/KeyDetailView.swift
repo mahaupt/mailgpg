@@ -193,8 +193,7 @@ struct KeyDetailView: View {
 
     private func loadChangedPins() async {
         changedPins = [:]
-        guard !key.isRevoked, key.expiresAt.map({ $0 > Date() }) ?? true else { return }
-        for email in key.allEmails.map({ $0.lowercased() }) {
+        for email in key.allEmails.map({ $0.lowercased() }) where key.canEncryptTo(email) {
             if let saved = await GPGService.shared.pinnedFingerprint(for: email),
                saved != key.fingerprint.uppercased() {
                 changedPins[email] = saved

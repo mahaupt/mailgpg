@@ -233,21 +233,30 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 log.info("encode: fetching secret keys via XPC…")
                 let secretKeys = try await GPGService.shared.listSecretKeys()
                 let defaultFingerprint = await GPGService.shared.getDefaultSigningKey()
-                guard let signerKey = KeyInfo.selectSigningKey(
-                    from: secretKeys,
-                    senderEmail: senderEmail,
-                    defaultFingerprint: defaultFingerprint,
-                    overrides: await GPGService.shared.signingKeyOverrides()) else {
-                    throw GPGXPCError.make(.keyNotFound, message:
-                        "No unique private key for \(senderEmail). Check Manage Keys → My Keys and select a matching key for this address.")
+                func senderKey(for use: KeyInfo.SenderUse) async throws -> KeyInfo {
+                    let overrides = await GPGService.shared.senderOverrides(for: use)
+                    guard let key = KeyInfo.selectSenderKey(
+                        for: use, from: secretKeys, senderEmail: senderEmail,
+                        defaultFingerprint: defaultFingerprint, overrides: overrides) else {
+                        let purpose = use == .signing ? "signing" : "sent copy encryption"
+                        throw GPGXPCError.make(.keyNotFound, message:
+                            "No unique usable key for \(purpose) for \(senderEmail). Select one in Manage Keys → My Keys.")
+                    }
+                    return key
                 }
 
-                let keys = EncryptionRecipients(keys: recipients, visibleAddresses: visibleAddresses,
-                                               sender: signerKey.fingerprint)
-
-                // Compose annotations may predate a pin change in another window.
+                let signerKey = shouldSign ? try await senderKey(for: .signing) : nil
+                let keys: EncryptionRecipients
                 if shouldEncrypt {
+                    let ownKey = try await senderKey(for: .sentCopy)
+                    keys = EncryptionRecipients(keys: recipients, visibleAddresses: visibleAddresses,
+                                                sender: ownKey.fingerprint)
+                    // Recheck local eligibility and pins even on a cached retry.
+                    let publicKeys = try await GPGService.shared.listPublicKeys()
+                    try KeyInfo.validateRecipients(recipients, against: publicKeys)
                     try await GPGService.shared.validatePins(recipients)
+                } else {
+                    keys = .signingOnly
                 }
                 let encodeCacheKey = messageUUID.map {
                     Self.encodeCacheKey(
@@ -255,7 +264,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                         messageData: body,
                         shouldSign: shouldSign,
                         shouldEncrypt: shouldEncrypt,
-                        signerFingerprint: signerKey.fingerprint,
+                        signerFingerprint: signerKey?.fingerprint,
                         recipients: keys)
                 }
                 if let cached = self.cachedEncodeResult(for: encodeCacheKey) {
@@ -264,7 +273,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     return
                 }
 
-                if shouldSign {
+                if let signerKey {
                     log.info("encode: signing with selected sender key")
 
                     if shouldEncrypt {

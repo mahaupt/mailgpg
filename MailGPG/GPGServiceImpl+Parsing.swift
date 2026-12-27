@@ -22,7 +22,27 @@ extension GPGServiceImpl {
         var inKey      = false
         var fingerprint = ""
         var keyID      = ""
-        var validity   = ""   // field[1]: calculated key validity — used only for isRevoked
+        var validity   = ""
+        var flags = ""
+        var secretUses = Set<Character>()
+        var missingEncryptionSubkey = false
+
+        // Field 15 is "#" for missing secret material, "+" for local keys
+        // or a token serial number for smartcards. A missing primary key
+        // does not rule out a usable signing or encryption subkey.
+        func collectSecretUses(_ fields: [String]) {
+            guard fields.count > 11, !["r", "e", "i", "d"].contains(fields[1]),
+                  !fields[11].contains("D") else { return }
+            if let end = Double(fields[6]), end > 0, end <= Date().timeIntervalSince1970 { return }
+            if fields[0].hasSuffix("#") || (fields.count > 14 && fields[14] == "#") {
+                // GPG chooses the encryption subkey when given a primary fingerprint.
+                if fields[0].hasPrefix("ssb") && fields[11].contains("e") {
+                    missingEncryptionSubkey = true
+                }
+                return
+            }
+            secretUses.formUnion(fields[11])
+        }
         var ownertrust = ""   // field[8]: explicitly-set owner trust — source of TrustLevel
         var expiry     = ""
         var activeUIDs: [(name: String, email: String)] = []
@@ -39,7 +59,12 @@ extension GPGServiceImpl {
             let fp  = fingerprint
             let kid = fp.count >= 8 ? String(fp.suffix(8)) : keyID
             // GPG timestamps are Unix epoch strings; empty string means "no expiry".
-            let expiryDate: Date? = Double(expiry).map { Date(timeIntervalSince1970: $0) }
+            let expiryDate = Double(expiry).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+            let active = !["r", "e", "i", "d"].contains(validity) && !flags.contains("D")
+            let capabilities = KeyInfo.Capabilities(
+                sign: active && flags.contains("S") && secretUses.contains("s"),
+                encrypt: active && flags.contains("E"),
+                decrypt: active && secretUses.contains("e") && !missingEncryptionSubkey)
             // GPG ownertrust field uses 'n' (not trusted) which has no direct rawValue
             // in TrustLevel — map it to .none explicitly.
             let trust: TrustLevel = ownertrust == "n" ? .none
@@ -57,7 +82,8 @@ extension GPGServiceImpl {
                 validity:    validityLevel,
                 hasSecretKey: wantSecretKeys,
                 expiresAt:   expiryDate,
-                isRevoked:   validity == "r"
+                isRevoked:   validity == "r",
+                capabilities: capabilities
             )
             key.uidValidity = uidValidity
             results.append(key)
@@ -74,7 +100,7 @@ extension GPGServiceImpl {
 
             switch type {
             case "sec"  where wantSecretKeys,   // secret key available locally
-                 "sec#" where wantSecretKeys,    // stub only — key lives on smartcard/YubiKey
+                 "sec#" where wantSecretKeys,    // unavailable primary key
                  "pub"  where !wantSecretKeys:
                 flushKey()
                 inKey       = true
@@ -82,6 +108,10 @@ extension GPGServiceImpl {
                 validity    = f.count > 1 ? f[1] : ""
                 ownertrust  = f.count > 8 ? f[8] : ""
                 expiry      = f.count > 6 ? f[6] : ""
+                flags = f.count > 11 ? f[11] : ""
+                secretUses = []
+                missingEncryptionSubkey = false
+                if wantSecretKeys { collectSecretUses(f) }
                 fingerprint = ""
                 activeUIDs  = []
                 firstName = nil
@@ -94,6 +124,9 @@ extension GPGServiceImpl {
                 // A bare `pub` record inside --list-secret-keys output means
                 // we've moved past the secret key block — stop collecting.
                 inKey = false
+
+            case "ssb", "ssb#":
+                if inKey && wantSecretKeys { collectSecretUses(f) }
 
             case "fpr" where inKey && fingerprint.isEmpty:
                 fingerprint = f.count > 9 ? f[9] : ""

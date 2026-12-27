@@ -50,7 +50,8 @@ If you do not have a private key yet, create one with GnuPG:
 
 - **PGP/MIME** compliant (RFC 3156) — tested compatible with Thunderbird, Proton Mail, and Mailvelope
 - **Sign** outgoing emails with your private key
-- **Sender keys** — choose a key per sender address in **Manage Keys → My Keys**. Automatic selection uses a unique matching key or a matching default. If the choice is ambiguous or a saved key is unavailable, choose a matching private key before signing or encrypting. MailGPG also needs this key to encrypt your sent copy.
+- **Sender keys** — in **Manage Keys → My Keys**, choose a signing key and a sent copy encryption key for each sender address. Existing address choices apply to both until you change them. Automatic selection considers only keys that support the requested operation. It uses a unique match or a matching default. If a saved choice becomes unavailable, select a replacement or switch that operation to Automatic.
+- **Recipient keys** — MailGPG checks each address and fingerprint again before encryption. Disabled, revoked, expired and non-encryption keys cannot be used.
 - **Gateway mail** — read Base64-wrapped OpenPGP text from gpg4o and PGP/MIME payloads re-encoded by Exchange. For partitioned mail the viewer displays the decrypted text, without a separate encrypted HTML copy.
 - **Diagnostics** — the most recent decryption failure and retry advice stay in memory until cleared or the extension restarts. No message headers or key identifiers are stored in this diagnostic.
 - **Encrypt** outgoing emails to recipients with known public keys

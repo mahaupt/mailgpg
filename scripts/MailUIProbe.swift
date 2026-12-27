@@ -133,8 +133,22 @@ if has("User Name:") {
         Thread.sleep(forTimeInterval: 1)
     }
     dumpUI()
-    if has("Done") { click("Done") }
-    for _ in 0..<18 {
+    guard has("Done") else { exit(1) }
+    click("Done")
+    Thread.sleep(forTimeInterval: 3)
+    if let sheet = controls().last(where: { role($0) == "AXSheet" }),
+       elements(sheet).contains(where: { string($0,"AXValue") == "Mail Privacy Protection" }) {
+        let options = elements(sheet)
+        for option in options {
+            report("Privacy " + role(option), ["AXTitle","AXDescription","AXValue","AXHelp"].map { string(option,$0) }.joined(separator:"|"))
+        }
+        if let protect = options.first(where: { item in
+            ["AXTitle","AXDescription","AXValue"].contains { string(item,$0) == "Protect Mail activity" }
+        }) { press(protect) }
+        click("Continue")
+    }
+    if let getMail = controls().first(where: { string($0,"AXDescription") == "Get Mail" }) { press(getMail) }
+    for _ in 0..<25 {
         if FileManager.default.fileExists(atPath:"fetched") { break }
         Thread.sleep(forTimeInterval: 1)
     }

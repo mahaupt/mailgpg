@@ -45,6 +45,10 @@ async def connect(reader, writer):
         tail = b""
         try:
             while chunk := await source.read(16384):
+                if not inbound and imap:
+                    tokens = chunk.split(maxsplit=2)
+                    if len(tokens) > 1 and tokens[1].upper() in b"LOGIN AUTHENTICATE NOOP UID FETCH SELECT EXAMINE IDLE LOGOUT LIST CAPABILITY STATUS ID NAMESPACE ENABLE".split():
+                        print("PROBE IMAP", tokens[1].upper().decode())
                 dest.write(chunk)
                 await dest.drain()
                 if inbound and imap and MARKER.encode() in tail + chunk:

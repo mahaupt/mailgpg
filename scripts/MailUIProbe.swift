@@ -90,11 +90,48 @@ func fill(_ label: String, _ value: String) {
     guard let field = controls().first(where: {
         role($0) == "AXTextField" && string($0,"AXDescription") == label
     }) else { dumpUI(); exit(1) }
-    report("Fill " + label, AXUIElementSetAttributeValue(field,"AXValue" as CFString,value as CFString).rawValue)
+    report("Focus " + label, AXUIElementSetAttributeValue(field,"AXFocused" as CFString,kCFBooleanTrue).rawValue)
+    Thread.sleep(forTimeInterval: 0.3)
+    guard read(field,"AXFocused") as? Bool == true, mail.isActive else { exit(1) }
+    key(0, .maskCommand)
+    for unit in value.utf16 {
+        var c = unit
+        let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+        down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
+        down.post(tap: .cghidEventTap)
+        CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.03)
+    }
+    Thread.sleep(forTimeInterval: 0.2)
+    if label != "Password:" { report("Match " + label, string(field,"AXValue") == value) }
+}
+func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
+    for down in [true,false] {
+        let event = CGEvent(keyboardEventSource:nil, virtualKey:code, keyDown:down)!
+        event.flags = flags
+        event.post(tap:.cghidEventTap)
+    }
+    Thread.sleep(forTimeInterval: 0.2)
+}
+func has(_ label: String) -> Bool {
+    controls().contains { string($0,"AXDescription") == label || string($0,"AXTitle") == label }
 }
 fill("Name:", "Alice Probe")
 fill("Email Address:", "alice@probe.test")
 fill("Password:", "probe-only")
 click("Sign In")
-Thread.sleep(forTimeInterval: 8)
+for _ in 0..<18 {
+    if has("Incoming Mail Server:") { break }
+    Thread.sleep(forTimeInterval: 1)
+}
 dumpUI()
+if has("Incoming Mail Server:") {
+    fill("User Name:", "alice")
+    fill("Incoming Mail Server:", "127.0.0.1")
+    fill("Outgoing Mail Server:", "127.0.0.1")
+    click("Sign In")
+    Thread.sleep(forTimeInterval: 6)
+    dumpUI()
+    if has("Done") { click("Done") }
+    Thread.sleep(forTimeInterval: 6)
+}

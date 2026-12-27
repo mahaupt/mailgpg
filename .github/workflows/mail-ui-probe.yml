@@ -18,4 +18,4 @@ jobs:
       - name: Probe Mail on a fresh desktop
         run: |
           sw_vers
-          swift scripts/MailUIProbe.swift | tee -a "$GITHUB_STEP_SUMMARY"
+          bash scripts/probe-mail.sh

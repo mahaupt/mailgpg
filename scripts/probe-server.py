@@ -1,5 +1,6 @@
 """Loopback-only TLS endpoints for GreenMail. Never log client data."""
 import asyncio
+import os
 import imaplib
 import smtplib
 import ssl
@@ -19,11 +20,15 @@ def seed():
     msg.set_content("Test mail for the disposable runner.")
     for _ in range(20):
         try:
-            with smtplib.SMTP(HOST, 3025, timeout=5) as smtp:
-                smtp.send_message(msg)
+            with imaplib.IMAP4(HOST, 3143) as imap:
+                imap.login("alice", "probe-only")
             break
-        except ConnectionRefusedError:
+        except (ConnectionRefusedError, imaplib.IMAP4.error):
             time.sleep(0.5)
+    else:
+        raise RuntimeError("GreenMail did not initialize the account")
+    with smtplib.SMTP(HOST, 3025, timeout=5) as smtp:
+        smtp.send_message(msg)
     with imaplib.IMAP4(HOST, 3143) as imap:
         imap.login("alice", "probe-only")
         assert imap.select()[1] == [b"1"]
@@ -58,6 +63,9 @@ async def main():
     tls.load_cert_chain("cert.pem", "key.pem")
     servers = [await asyncio.start_server(connect, HOST, port, ssl=tls if port in (993, 465) else None)
                for port in (993, 465, 143, 587, 25)]
+    os.setgroups([])
+    os.setgid(int(os.environ["SUDO_GID"]))
+    os.setuid(int(os.environ["SUDO_UID"]))
     print("PROBE ready")
     await asyncio.gather(*(s.serve_forever() for s in servers))
 

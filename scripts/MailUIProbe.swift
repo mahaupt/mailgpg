@@ -184,14 +184,29 @@ guard let extensions = controls().first(where: {
 }) else { settingsDump(); exit(1) }
 press(extensions)
 Thread.sleep(forTimeInterval: 2)
-settingsDump()
-guard let row = controls().first(where: { role($0) == "AXRow" && elements($0).contains {
-    uiLabel($0).contains("MailGPG") || string($0,"AXValue").contains("MailGPG")
-}}), let checkbox = elements(row).first(where: { role($0) == "AXCheckBox" }) else { exit(1) }
-if read(checkbox,"AXValue") as? Int == 0 { press(checkbox) }
-Thread.sleep(forTimeInterval: 2)
-settingsDump()
-if has("Enable") { click("Enable") }
+func extensionToggle() -> UI? {
+    guard let row = controls().first(where: { role($0) == "AXRow" && elements($0).contains {
+        string($0,"AXValue").hasPrefix("MailGPG 0.3.8 from MailGPG")
+    }}) else { return nil }
+    return elements(row).first(where: { role($0) == "AXCheckBox" })
+}
+guard let checkbox = extensionToggle() else { settingsDump(); exit(1) }
+if read(checkbox,"AXValue") as? Int == 0 {
+    press(checkbox)
+    guard let sheet = controls().first(where: { role($0) == "AXSheet" }),
+          elements(sheet).contains(where: { string($0,"AXValue").contains("turn on the extension “MailGPG”") }),
+          let confirm = elements(sheet).first(where: { string($0,"AXTitle") == "Turn On" })
+    else { settingsDump(); exit(1) }
+    press(confirm)
+}
 Thread.sleep(forTimeInterval: 3)
-report("PROBE enabled", read(checkbox,"AXValue") as? Int ?? -1)
-guard read(checkbox,"AXValue") as? Int == 1 else { exit(1) }
+guard let checked = extensionToggle(), read(checked,"AXValue") as? Int == 1
+else { settingsDump(); exit(1) }
+report("PROBE enabled", true)
+guard let settings = controls().first(where: { role($0) == "AXWindow" && string($0,"AXTitle") == "Extensions" }),
+      let close = read(settings,"AXCloseButton") else { exit(1) }
+press(close as! AXUIElement)
+guard let compose = controls().first(where: { string($0,"AXDescription") == "New Message" }) else { exit(1) }
+press(compose)
+Thread.sleep(forTimeInterval: 5)
+settingsDump()

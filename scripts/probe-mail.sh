@@ -22,4 +22,4 @@ grep 'PROBE ready' server.log
 swift "$GITHUB_WORKSPACE/scripts/MailUIProbe.swift"
 test -f fetched
 pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension
-pgrep -fl 'MailGPGExtension.appex' || true
+pgrep -fl 'MailGPGExtension.appex/Contents/MacOS/MailGPGExtension'

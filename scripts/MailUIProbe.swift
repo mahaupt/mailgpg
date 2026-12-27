@@ -113,7 +113,13 @@ func addAccount(_ user: String) {
     if let address = controls().first(where: {
         role($0) == "AXTextField" && string($0,"AXPlaceholderValue") == "user@example.com"
     }) {
-        fillField(address, "Email Address:", user + "@probe.test")
+        // The SwiftUI form validates editing events, not AXValue assignments.
+        guard AXUIElementSetAttributeValue(address, "AXFocused" as CFString, kCFBooleanTrue) == .success,
+              mail.isActive else { exit(1) }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(user + "@probe.test", forType: .string)
+        key(9, .maskCommand)
+        Thread.sleep(forTimeInterval: 1)
         click("Continue")
         Thread.sleep(forTimeInterval: 4)
     }
@@ -123,7 +129,7 @@ func addAccount(_ user: String) {
         click("Continue")
     }
     if let other = controls().first(where: {
-        role($0) == "AXButton" && string($0,"AXDescription").hasPrefix("Other")
+        role($0) == "AXButton" && (string($0,"AXDescription").hasPrefix("Other") || string($0,"AXTitle").hasPrefix("Other"))
     }) {
         press(other)
     }

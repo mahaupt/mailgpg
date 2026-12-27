@@ -134,5 +134,10 @@ if has("User Name:") {
     }
     dumpUI()
     if has("Done") { click("Done") }
-    Thread.sleep(forTimeInterval: 6)
+    for _ in 0..<18 {
+        if FileManager.default.fileExists(atPath:"fetched") { break }
+        Thread.sleep(forTimeInterval: 1)
+    }
+    dumpUI()
+    guard !has("User Name:"), !has("Done") else { exit(1) }
 }

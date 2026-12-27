@@ -62,7 +62,7 @@ async def main():
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain("cert.pem", "key.pem")
     servers = [await asyncio.start_server(connect, HOST, port, ssl=tls if port in (993, 465) else None)
-               for port in (993, 465, 143, 587, 25)]
+               for port in (993, 465)]
     os.setgroups([])
     os.setgid(int(os.environ["SUDO_GID"]))
     os.setuid(int(os.environ["SUDO_UID"]))

@@ -56,9 +56,25 @@ async def connect(reader, writer):
                     open("fetched", "w").close()
                 tail = chunk[-32:]
         finally:
-            dest.close()
+            # GreenMail can close immediately after its final response. Allow
+            # Mail to finish writing before initiating TLS close_notify.
+            if dest.can_write_eof() and not dest.is_closing():
+                dest.write_eof()
 
-    await asyncio.gather(forward(reader, server, False), forward(upstream, writer, True))
+    pending = {asyncio.create_task(forward(reader, server, False)),
+               asyncio.create_task(forward(upstream, writer, True))}
+    try:
+        _, remaining = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        if remaining:
+            await asyncio.wait(remaining, timeout=3)
+        for task in pending:
+            if task.done():
+                task.result()
+    finally:
+        for task in pending:
+            task.cancel()
+        server.close()
+        writer.close()
 
 
 async def main():

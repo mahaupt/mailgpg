@@ -120,8 +120,8 @@ for _ in 0..<12 {
     if has("User Name:") { break }
     Thread.sleep(forTimeInterval: 1)
 }
-dumpUI()
-if has("User Name:") {
+guard has("User Name:") else { dumpUI(); exit(1) }
+do {
     fill("User Name:", "alice")
     fill("Password:", "probe-only")
     let servers = controls().filter { role($0) == "AXTextField" && string($0,"AXPlaceholderValue") == "mail.example.com" }
@@ -132,8 +132,7 @@ if has("User Name:") {
         if has("Done") { break }
         Thread.sleep(forTimeInterval: 1)
     }
-    dumpUI()
-    guard has("Done") else { exit(1) }
+    guard has("Done") else { dumpUI(); exit(1) }
     click("Done")
     Thread.sleep(forTimeInterval: 3)
     if let sheet = controls().last(where: { role($0) == "AXSheet" }),
@@ -164,7 +163,6 @@ if has("User Name:") {
         if FileManager.default.fileExists(atPath:"fetched") { break }
         Thread.sleep(forTimeInterval: 1)
     }
-    dumpUI()
     guard !has("User Name:"), !has("Done") else { exit(1) }
 }
 
@@ -209,7 +207,6 @@ press(close as! AXUIElement)
 guard let compose = controls().first(where: { string($0,"AXDescription") == "New Message" }) else { exit(1) }
 press(compose)
 Thread.sleep(forTimeInterval: 5)
-settingsDump()
 guard let editor = controls().first(where: { role($0) == "AXWindow" && string($0,"AXTitle") == "New Message" }),
       elements(editor).contains(where: { string($0,"AXDescription") == "MailGPG" }),
       let to = elements(editor).first(where: { string($0,"AXIdentifier") == "Mail.toField" }),
@@ -233,4 +230,3 @@ guard let send = elements(editor).first(where: { string($0,"AXIdentifier") == "s
       read(send,"AXEnabled") as? Bool == true else { settingsDump(); exit(1) }
 press(send)
 Thread.sleep(forTimeInterval: 5)
-settingsDump()

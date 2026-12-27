@@ -38,3 +38,7 @@ with imaplib.IMAP4("127.0.0.1", 3143) as client:
         time.sleep(1)
 raise SystemExit("Local test message missing")
 PY
+if grep -q 'Traceback' server.log; then
+  echo '::error::Local mail relay raised an exception'
+  exit 1
+fi

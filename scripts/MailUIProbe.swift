@@ -80,6 +80,7 @@ func click(_ title: String) {
         dumpUI()
         exit(1)
     }
+    report("Enabled " + title, read(button,"AXEnabled") as? Bool ?? false)
     press(button)
 }
 let radios = controls().filter { role($0) == "AXRadioButton" }
@@ -93,16 +94,8 @@ func fill(_ label: String, _ value: String) {
     report("Focus " + label, AXUIElementSetAttributeValue(field,"AXFocused" as CFString,kCFBooleanTrue).rawValue)
     Thread.sleep(forTimeInterval: 0.3)
     guard read(field,"AXFocused") as? Bool == true, mail.isActive else { exit(1) }
-    key(0, .maskCommand)
-    for unit in value.utf16 {
-        var c = unit
-        let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
-        down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
-        down.post(tap: .cghidEventTap)
-        CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)?.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.03)
-    }
-    Thread.sleep(forTimeInterval: 0.2)
+    report("Fill " + label, AXUIElementSetAttributeValue(field,"AXValue" as CFString,value as CFString).rawValue)
+    key(48)
     if label != "Password:" { report("Match " + label, string(field,"AXValue") == value) }
 }
 func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
@@ -120,7 +113,7 @@ fill("Name:", "Alice Probe")
 fill("Email Address:", "alice@probe.test")
 fill("Password:", "probe-only")
 click("Sign In")
-for _ in 0..<18 {
+for _ in 0..<12 {
     if has("Incoming Mail Server:") { break }
     Thread.sleep(forTimeInterval: 1)
 }

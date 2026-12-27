@@ -42,23 +42,9 @@ struct GPGLocator {
         env.removeValue(forKey: "DYLD_INSERT_LIBRARIES")
         process.environment = env
         
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-        
-        try process.run()
-        process.waitUntilExit()
-        
-        // Beide Pipes lesen
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        
-        let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrData, encoding: .utf8) ?? ""
-        
-        // Ersten nicht-leeren String aus beiden nehmen
-        let output = stdout.isEmpty ? stderr : stdout
+        let result = try GPGProcess.run(process, timeout: 5)
+        let stdout = String(decoding: result.stdout, as: UTF8.self)
+        let output = stdout.isEmpty ? result.stderr : stdout
         guard let firstLine = output.components(separatedBy: "\n").first(where: { !$0.isEmpty }) else {
             throw GPGLocatorError.notFound
         }

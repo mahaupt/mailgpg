@@ -600,3 +600,33 @@ extension GPGCryptoTests {
         XCTAssertNil(svc.signatureAlgorithm(status: "[GNUPG:] SIG_CREATED D 1 99 00 1 ABC"))
     }
 }
+
+extension GPGCryptoTests {
+    func testDecryptionLimitRejectsEntireMessageAndAllowsNextMessage() throws {
+        let service = GPGServiceImpl(gnupgHome: homedir.path, maxDecryptedBytes: 1024)
+        func encrypt(_ message: Data) throws -> Data {
+            var encrypted: Data?
+            service.encrypt(data: message, recipientFingerprints: [homedir.fingerprint]) { data, error in
+                XCTAssertNil(error)
+                encrypted = data
+            }
+            return try XCTUnwrap(encrypted)
+        }
+        let large = try encrypt(Self.testMessage + Data(repeating: 65, count: 200000))
+        var failure: Error?
+        service.decrypt(data: large) { data, status, error in
+            XCTAssertNil(data)
+            XCTAssertNil(status)
+            failure = error
+        }
+        XCTAssertEqual(GPGXPCError(nsError: try XCTUnwrap(failure)), .outputTooLarge)
+        let small = try encrypt(Self.testMessage)
+        var plaintext: Data?
+        service.decrypt(data: small) { data, status, error in
+            XCTAssertNil(error)
+            XCTAssertNotNil(status)
+            plaintext = data
+        }
+        XCTAssertTrue(String(decoding: try XCTUnwrap(plaintext), as: UTF8.self).contains("Hello, MailGPG!"))
+    }
+}

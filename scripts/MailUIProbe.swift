@@ -110,18 +110,12 @@ func has(_ label: String) -> Bool {
     controls().contains { string($0,"AXDescription") == label || string($0,"AXTitle") == label }
 }
 func addAccount(_ user: String) {
-    if let address = controls().first(where: {
-        role($0) == "AXTextField" && string($0,"AXPlaceholderValue") == "user@example.com"
+    // Choose the manual provider for the loopback IMAP server.
+    if let providers = controls().first(where: {
+        role($0) == "AXButton" && string($0,"AXDescription").contains("choose from a list")
     }) {
-        // The SwiftUI form validates editing events, not AXValue assignments.
-        guard AXUIElementSetAttributeValue(address, "AXFocused" as CFString, kCFBooleanTrue) == .success,
-              mail.isActive else { exit(1) }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(user + "@probe.test", forType: .string)
-        key(9, .maskCommand)
-        Thread.sleep(forTimeInterval: 1)
-        click("Continue")
-        Thread.sleep(forTimeInterval: 4)
+        press(providers)
+        Thread.sleep(forTimeInterval: 2)
     }
     let radios = controls().filter { role($0) == "AXRadioButton" }
     if radios.count == 6, let other = radios.last {
@@ -132,6 +126,14 @@ func addAccount(_ user: String) {
         role($0) == "AXButton" && (string($0,"AXDescription").hasPrefix("Other") || string($0,"AXTitle").hasPrefix("Other"))
     }) {
         press(other)
+        if !has("Name:") && has("Continue") { click("Continue") }
+    }
+    if !has("Name:") {
+        for el in controls() where role(el) == "AXSheet" {
+            for item in elements(el) {
+                report("FORM " + role(item), uiLabel(item).replacingOccurrences(of: "\n", with: " ") + "|" + string(item,"AXPlaceholderValue"))
+            }
+        }
     }
     fill("Name:", user.capitalized + " Probe")
     fill("Email Address:", user + "@probe.test")

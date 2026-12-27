@@ -142,7 +142,21 @@ if has("User Name:") {
         // Mail 15 exposes the two privacy choices as untitled buttons.
         let choices = options.filter { role($0) == "AXButton" && string($0,"AXTitle").isEmpty }
         guard choices.count == 2 else { exit(1) }
-        press(choices[0])
+        // These buttons do not implement AXPress. Click their reported bounds.
+        let choice = choices[0]
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard let origin = read(choice,"AXPosition"), let bounds = read(choice,"AXSize"),
+              AXValueGetValue(origin as! AXValue, .cgPoint, &position),
+              AXValueGetValue(bounds as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0, mail.isActive else { exit(1) }
+        let center = CGPoint(x: position.x + size.width/2, y: position.y + size.height/2)
+        report("Privacy option size", size)
+        for event in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: nil, mouseType: event, mouseCursorPosition: center,
+                    mouseButton: .left)?.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
         click("Continue")
     }
     if let getMail = controls().first(where: { string($0,"AXDescription") == "Get Mail" }) { press(getMail) }

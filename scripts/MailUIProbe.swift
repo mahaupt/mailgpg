@@ -210,3 +210,27 @@ guard let compose = controls().first(where: { string($0,"AXDescription") == "New
 press(compose)
 Thread.sleep(forTimeInterval: 5)
 settingsDump()
+guard let editor = controls().first(where: { role($0) == "AXWindow" && string($0,"AXTitle") == "New Message" }),
+      elements(editor).contains(where: { string($0,"AXDescription") == "MailGPG" }),
+      let to = elements(editor).first(where: { string($0,"AXIdentifier") == "Mail.toField" }),
+      let subject = elements(editor).first(where: { string($0,"AXIdentifier") == "Mail.subjectField" })
+else { exit(1) }
+report("PROBE compose extension", true)
+fillField(to, "To", "alice@probe.test")
+fillField(subject, "Subject", "ProbeOutbound76231")
+guard mail.isActive, string(subject,"AXValue") == "ProbeOutbound76231" else { exit(1) }
+let pasteboard = NSPasteboard.general
+pasteboard.clearContents()
+pasteboard.setString("ProbeBody76231", forType: .string)
+key(9, .maskCommand)
+Thread.sleep(forTimeInterval: 2)
+for option in elements(editor) where role(option) == "AXCheckBox" && ["verified","lock"].contains(string(option,"AXDescription")) {
+    if read(option,"AXValue") as? Int == 1 && read(option,"AXEnabled") as? Bool == true {
+        press(option)
+    }
+}
+guard let send = elements(editor).first(where: { string($0,"AXIdentifier") == "send" }),
+      read(send,"AXEnabled") as? Bool == true else { settingsDump(); exit(1) }
+press(send)
+Thread.sleep(forTimeInterval: 5)
+settingsDump()

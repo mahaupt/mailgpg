@@ -23,3 +23,18 @@ swift "$GITHUB_WORKSPACE/scripts/MailUIProbe.swift"
 test -f fetched
 pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension
 pgrep -fl 'MailGPGExtension.appex/Contents/MacOS/MailGPGExtension'
+python3 - <<'PY'
+import imaplib, time, email
+from email.policy import default
+with imaplib.IMAP4("127.0.0.1", 3143) as client:
+    client.login("alice", "probe-only")
+    for _ in range(15):
+        client.select("INBOX", readonly=True)
+        for num in client.search(None, "SUBJECT", "ProbeOutbound76231")[1][0].split():
+            msg = email.message_from_bytes(client.fetch(num, "(RFC822)")[1][0][1], policy=default)
+            if msg["Subject"] == "ProbeOutbound76231" and "ProbeBody76231" in msg.get_body().get_content():
+                print("PROBE SMTP self delivery verified via IMAP")
+                exit(0)
+        time.sleep(1)
+raise SystemExit("Local test message missing")
+PY

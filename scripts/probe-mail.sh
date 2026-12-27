@@ -20,7 +20,7 @@ trap cleanup EXIT
 # Temporary test certificate for a single loopback address on this disposable VM.
 "$(brew --prefix openssl@3)/bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -addext 'extendedKeyUsage=serverAuth' -keyout key.pem -out cert.pem 2>/dev/null
 sudo security add-trusted-cert -d -r trustRoot -p ssl -s 127.0.0.1 -k /Library/Keychains/System.keychain cert.pem
-sudo "$(command -v python3)" -I -u "$GITHUB_WORKSPACE/scripts/probe-server.py" >server.log 2>&1 &
+sudo "$(command -v python3)" -I -u "$PROBE_ROOT/scripts/probe-server.py" >server.log 2>&1 &
 server=$!
 for i in {1..20}; do
   if ! sudo kill -0 "$server" 2>/dev/null; then wait "$server"; fi
@@ -29,7 +29,7 @@ for i in {1..20}; do
 done
 grep 'PROBE ready' server.log
 launchctl print gui/$(id -u)/com.mahaupt.mailgpg | grep 'state = running'
-swift "$GITHUB_WORKSPACE/scripts/MailUIProbe.swift"
+swift "$PROBE_ROOT/scripts/MailUIProbe.swift"
 test -f fetched
 helper_log >helper.log
 grep 'MailGPGExtension.*encode called' helper.log

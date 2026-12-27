@@ -237,7 +237,7 @@ guard toggles.count == 2, toggles.allSatisfy({ read($0,"AXValue") as? Int == 1 }
 func draftCommand(_ mode: String) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    let root = ProcessInfo.processInfo.environment["GITHUB_WORKSPACE"]!
+    let root = ProcessInfo.processInfo.environment["PROBE_ROOT"]!
     let script = mode == "verify" ? "probe-verify.py" : "probe-drafts.py"
     process.arguments = ["python3", root + "/scripts/" + script, mode]
     try! process.run()

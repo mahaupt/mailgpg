@@ -286,6 +286,32 @@ extension GPGServiceImpl {
         IncomingPGP.encryptedContent(in: data)?.payload ?? data
     }
 
+    /// Only our fixed markup is rendered. Both the surrounding prose and
+    /// GPG output are plain text, even when they look like HTML.
+    private func inlineHTML(_ block: IncomingPGP.Inline, plaintext: String) -> String {
+        func section(_ text: String, decrypted: Bool) -> String {
+            if !decrypted && text.allSatisfy(\.isWhitespace) { return "" }
+            let escaped = text.replacingOccurrences(of: "&", with: "&amp;", options: .literal)
+                .replacingOccurrences(of: "<", with: "&lt;", options: .literal)
+                .replacingOccurrences(of: ">", with: "&gt;", options: .literal)
+            let label = decrypted ? "Decrypted PGP message" : "Outside the PGP block"
+            let border = decrypted ? "border: 3px solid #1683cf;" : ""
+            return """
+            <div style="\(border) padding: 12px; margin: 8px 0;">
+            <strong>\(label)</strong>
+            <div dir="auto" style="white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px;">\(escaped)</div>
+            </div>
+            """
+        }
+        return """
+        <!doctype html><html><head><meta charset="utf-8"></head><body>
+        \(section(String(block.before), decrypted: false))
+        \(section(plaintext, decrypted: true))
+        \(section(String(block.after), decrypted: false))
+        </body></html>
+        """
+    }
+
     /// Reconstruct a complete RFC 2822 message from the outer encrypted envelope
     /// and the decrypted payload. `MEDecodedMessage` requires a full RFC 2822
     /// message, not just the raw decrypted bytes.
@@ -293,7 +319,7 @@ extension GPGServiceImpl {
     /// We handle three cases:
     ///  • Inline PGP: the original message contains a PGP block embedded in a
     ///    text/plain body (possibly inside multipart/alternative). The encrypted
-    ///    block is replaced with the decrypted text; surrounding prose is kept.
+    ///    block is displayed separately from any surrounding prose.
     ///  • Full inner MIME entity (RFC 3156-compliant, used by Thunderbird etc.):
     ///    the decrypted bytes start with MIME headers (e.g. Content-Type:) followed
     ///    by a blank line and the body. We extract those headers and use them.
@@ -302,24 +328,24 @@ extension GPGServiceImpl {
     ///    text/plain and use the raw bytes as the body.
     func reconstructDecryptedMessage(original: Data, plaintext: Data,
                                      content: IncomingPGP.Content? = nil) -> Data {
-        // ── inline PGP: replace just the encrypted block, keep surrounding text ──
-        if case let .inline(partCT, decodedBody, pgpRange) = content ?? IncomingPGP.encryptedContent(in: original) {
-            let plaintextStr = String(decoding: plaintext, as: UTF8.self)
+        if case .inline(let block) = content ?? IncomingPGP.encryptedContent(in: original) {
+            let text = String(decoding: plaintext, as: UTF8.self)
             let envHeaders = splitMessage(original).headers
-            log.info("decrypt: rebuilt inline PGP message as text/plain")
             let eol = lineEnding(in: envHeaders)
-            let rewrittenBody = decodedBody.replacingCharacters(in: pgpRange, with: plaintextStr)
+            let mixed = block.hasSurroundingText
+            let rewrittenBody = mixed ? inlineHTML(block, plaintext: text) : text
+            let type = mixed ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"
 
             var headers = removeHeader("content-type", from: envHeaders)
             headers = removeHeader("content-transfer-encoding", from: headers)
             headers = removeHeader("x-mailgpg-sessionid", from: headers)
-            headers = setHeader("Content-Type", to: partCT, in: headers)
+            headers = setHeader("Content-Type", to: type, in: headers)
             headers = setHeader("Content-Transfer-Encoding", to: "8bit", in: headers)
             if foldedHeaderValue("mime-version", in: headers) == nil {
                 headers += eol + "MIME-Version: 1.0"
             }
             let normalizedBody = normalizeLineEndings(in: rewrittenBody, to: eol)
-            return (headers + eol + eol + normalizedBody).data(using: .utf8) ?? Data(plaintextStr.utf8)
+            return Data((headers + eol + eol + normalizedBody).utf8)
         }
 
         // ── multipart/encrypted (RFC 3156) ───────────────────────────────────

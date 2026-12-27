@@ -157,10 +157,14 @@ final class GPGCryptoTests: XCTestCase {
         sem.wait()
 
         let plainStr = String(data: try XCTUnwrap(plain), encoding: .utf8) ?? ""
-        XCTAssert(plainStr.lowercased().contains("content-type: text/plain"), "plain=\(plainStr)")
+        XCTAssert(plainStr.lowercased().contains("content-type: text/html; charset=utf-8"), "plain=\(plainStr)")
         XCTAssertFalse(plainStr.lowercased().contains("multipart/alternative"), "plain=\(plainStr)")
         let (_, bodyData) = svc.splitMessage(Data(plainStr.utf8))
         let body = String(data: bodyData, encoding: .utf8) ?? ""
+        XCTAssertEqual(IncomingPGP.classify(Data(message.utf8)), .mixedInline)
+        XCTAssertFalse(body.contains("HTML untouched"))
+        XCTAssertEqual(body.components(separatedBy: "Outside the PGP block").count, 3)
+        XCTAssertTrue(body.contains("Decrypted PGP message"))
         XCTAssertTrue(body.contains("Prefix before block"), "body=\(body)")
         XCTAssertTrue(body.contains(secret), "body=\(body)")
         XCTAssertTrue(body.contains("Suffix after block"), "body=\(body)")
@@ -594,6 +598,36 @@ extension GPGCryptoTests {
         XCTAssertNil(svc.signatureAlgorithm(status: "gpg: SIG_CREATED D 1 8 00 1 ABC"))
         XCTAssertNil(svc.signatureAlgorithm(status: record + "\n" + record))
         XCTAssertNil(svc.signatureAlgorithm(status: "[GNUPG:] SIG_CREATED D 1 99 00 1 ABC"))
+    }
+}
+
+extension GPGCryptoTests {
+    func testDecryptionLimitRejectsEntireMessageAndAllowsNextMessage() throws {
+        let service = GPGServiceImpl(gnupgHome: homedir.path, maxDecryptedBytes: 1024)
+        func encrypt(_ message: Data) throws -> Data {
+            var encrypted: Data?
+            service.encrypt(data: message, recipientFingerprints: [homedir.fingerprint]) { data, error in
+                XCTAssertNil(error)
+                encrypted = data
+            }
+            return try XCTUnwrap(encrypted)
+        }
+        let large = try encrypt(Self.testMessage + Data(repeating: 65, count: 200000))
+        var failure: Error?
+        service.decrypt(data: large) { data, status, error in
+            XCTAssertNil(data)
+            XCTAssertNil(status)
+            failure = error
+        }
+        XCTAssertEqual(GPGXPCError(nsError: try XCTUnwrap(failure)), .outputTooLarge)
+        let small = try encrypt(Self.testMessage)
+        var plaintext: Data?
+        service.decrypt(data: small) { data, status, error in
+            XCTAssertNil(error)
+            XCTAssertNotNil(status)
+            plaintext = data
+        }
+        XCTAssertTrue(String(decoding: try XCTUnwrap(plaintext), as: UTF8.self).contains("Hello, MailGPG!"))
     }
 }
 

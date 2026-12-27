@@ -3,16 +3,26 @@ import Foundation
 /// Shared by the MailKit preflight and the host. A PGP attachment alone
 /// must not replace the readable body of an ordinary email.
 nonisolated enum IncomingPGP {
-    enum Kind { case signed, encrypted }
+    enum Kind { case signed, encrypted, mixedInline }
+
+    struct Inline {
+        let before: Substring
+        let armor: Substring
+        let after: Substring
+
+        var hasSurroundingText: Bool {
+            before.contains { !$0.isWhitespace } || after.contains { !$0.isWhitespace }
+        }
+    }
 
     enum Content {
         case mime(Data)
-        case inline(String, String, Range<String.Index>)
+        case inline(Inline)
 
         var payload: Data {
             switch self {
             case .mime(let bytes): return bytes
-            case .inline(_, let text, let range): return Data(text[range].utf8)
+            case .inline(let block): return Data(block.armor.utf8)
             }
         }
     }
@@ -21,7 +31,11 @@ nonisolated enum IncomingPGP {
     private static let end = "-----END PGP MESSAGE-----"
     private static let marker = Data(begin.utf8)
     private static let signedMarker = Data("-----BEGIN PGP SIGNED MESSAGE-----".utf8)
-    private static let base64Marker = marker.prefix(6).base64EncodedData()
+    // A plaintext prefix can shift the armor relative to Base64 triplets.
+    // A second group also covers a normal line wrap inside the first one.
+    private static let base64Markers = [0, 1, 2, 12, 13, 14].map {
+        marker.dropFirst($0).prefix(6).base64EncodedData()
+    }
     private static let gatewayMarker = Data("pgp-encrypted".utf8)
 
     static func classify(_ data: Data) -> Kind? {
@@ -34,9 +48,12 @@ nonisolated enum IncomingPGP {
         default:
             // Skip MIME traversal on ordinary messages. The base64 prefix is
             // only a hint: the decoded text part must contain a complete block.
-            let possibleArmor = data.range(of: marker) != nil || data.range(of: base64Marker) != nil
+            let possibleArmor = data.range(of: marker) != nil || base64Markers.contains { data.range(of: $0) != nil }
                 || data.range(of: gatewayMarker) != nil
-            if possibleArmor, content(root, depth: 0) != nil { return .encrypted }
+            if possibleArmor, let payload = content(root, depth: 0) {
+                if case .inline(let block) = payload, block.hasSurroundingText { return .mixedInline }
+                return .encrypted
+            }
             return data.range(of: signedMarker) == nil ? nil : .signed
         }
     }
@@ -68,7 +85,9 @@ nonisolated enum IncomingPGP {
             guard let bytes = part.decoded, let text = String(data: bytes, encoding: .utf8),
                   let start = text.range(of: begin),
                   let finish = text.range(of: end, range: start.upperBound..<text.endIndex) else { return nil }
-            return .inline(part.contentType, text, start.lowerBound..<finish.upperBound)
+            return .inline(Inline(before: text[..<start.lowerBound],
+                                  armor: text[start.lowerBound..<finish.upperBound],
+                                  after: text[finish.upperBound...]))
         default:
             return nil
         }

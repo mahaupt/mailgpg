@@ -405,3 +405,194 @@ final class GPGCryptoTests: XCTestCase {
         else { return XCTFail("Revoked alias was accepted") }
     }
 }
+
+extension GPGCryptoTests {
+    func testMissingDetachedKeyStaysLocalUntilExplicitRetry() throws {
+        try checkMissingKey(encrypted: false)
+    }
+
+    func testMissingEmbeddedKeyStaysLocalUntilExplicitRetry() throws {
+        try checkMissingKey(encrypted: true)
+    }
+
+    private func checkMissingKey(encrypted: Bool) throws {
+        let sender = try TempGPGHomedir()
+        let signingService = GPGServiceImpl(gnupgHome: sender.path)
+        var wire: Data?
+        if encrypted {
+            let recipient = try homedir.run(["--export", homedir.fingerprint]).0
+            XCTAssertEqual(try sender.run(["--batch", "--import"], input: recipient).2, 0)
+            signingService.signAndEncrypt(data: Self.testMessage, signerKeyID: sender.fingerprint,
+                                          recipientFingerprints: [homedir.fingerprint]) {
+                wire = $0
+                XCTAssertNil($1)
+            }
+        } else {
+            signingService.sign(data: Self.testMessage, signerKeyID: sender.fingerprint) {
+                wire = $0
+                XCTAssertNil($1)
+            }
+        }
+        let original = try XCTUnwrap(wire)
+
+        // Trap any attempted keyserver access before dirmngr can start.
+        let trap = homedir.path + "/fake-dirmngr"
+        let marker = homedir.path + "/lookup"
+        try "#!/bin/sh\ntouch \(marker)\nexit 1\n".write(toFile: trap, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: trap)
+        let config = """
+        auto-key-retrieve
+        auto-key-import
+        auto-key-locate clear,keyserver
+        keyserver hkp://127.0.0.1:1
+        dirmngr-program \(trap)
+
+        """
+        try config.write(toFile: homedir.path + "/gpg.conf", atomically: true, encoding: .utf8)
+        var json: Data?
+        if encrypted {
+            svc.decrypt(data: original) { plaintext, status, error in
+                XCTAssertNil(error)
+                XCTAssertTrue(String(decoding: plaintext ?? Data(), as: UTF8.self).contains("Hello, MailGPG!"))
+                json = status
+            }
+        } else {
+            let message = try XCTUnwrap(SignedMessage(original))
+            svc.verify(data: message.verificationData, signature: message.signature) {
+                json = $0
+                XCTAssertNil($1)
+            }
+        }
+        let missing = try xpcDecode(SecurityStatus.self, from: XCTUnwrap(json))
+        guard case .keyNotFound(let id) = missing else { return XCTFail("Expected missing key") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+
+        func retry(_ bytes: Data, fetch: (String) throws -> Void) throws -> SecurityStatus {
+            var result: Data?
+            svc.fetchAndVerify(data: bytes, keyID: id, fetch: fetch) {
+                result = $0
+                XCTAssertNil($1)
+            }
+            return try xpcDecode(SecurityStatus.self, from: XCTUnwrap(result))
+        }
+        XCTAssertEqual(try retry(original) { _ in }, missing)
+        let status = try retry(original) { requested in
+            XCTAssertEqual(requested, id)
+            let key = try sender.run(["--export", sender.fingerprint]).0
+            XCTAssertEqual(try self.homedir.run(["--batch", "--import"], input: key).2, 0)
+        }
+        switch (encrypted, status.checkingSenderIdentity(from: sender.email)) {
+        case (true, .encrypted(let signers)), (false, .signed(let signers)):
+            XCTAssertEqual(signers.map(\.keyID), [id])
+        default: XCTFail("Signature was not verified after import")
+        }
+        if !encrypted {
+            let changed = String(decoding: original, as: UTF8.self)
+                .replacingOccurrences(of: "Hello,", with: "Changed,")
+            guard case .signatureInvalid = try retry(Data(changed.utf8), fetch: { _ in }) else {
+                return XCTFail("Import must not bypass verification")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+
+        // Positive control: an explicit lookup must actually trigger the trap.
+        _ = try homedir.run(["--batch", "--recv-keys", id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker))
+    }
+
+    func testInvalidLookupDoesNotFetch() {
+        for id in ["unknown", "DEADBEEF", "--help"] {
+            svc.fetchAndVerify(data: Self.testMessage, keyID: id, fetch: { _ in XCTFail("Unexpected lookup") }) {
+                XCTAssertNil($0)
+                XCTAssertNotNil($1)
+            }
+        }
+    }
+}
+
+extension GPGCryptoTests {
+    func testSharedRecipientKeyIsVisibleOnlyWhenNeeded() {
+        let keys = ["to": "aa", "cc": "bb", "alias": "AA", "self": "cc", "blind": "dd", "other": "DD"]
+        let mixed = EncryptionRecipients(keys: keys, visibleAddresses: ["to", "cc"], sender: "CC")
+        XCTAssertEqual(mixed.visible, ["AA", "BB", "CC"])
+        XCTAssertEqual(mixed.hidden, ["DD"])
+        let blind = EncryptionRecipients(keys: keys, visibleAddresses: [], sender: "CC")
+        XCTAssertEqual(blind.visible, ["CC"])
+        XCTAssertEqual(blind.hidden, ["AA", "BB", "DD"])
+    }
+
+    func testBlindRecipientPacketsAndDelivery() throws {
+        let to = try TempGPGHomedir()
+        let bcc = try TempGPGHomedir()
+        for recipient in [to, bcc] {
+            let key = try recipient.run(["--export", recipient.fingerprint]).0
+            XCTAssertEqual(try homedir.run(["--batch", "--import"], input: key).2, 0)
+            let senderKey = try homedir.run(["--export", homedir.fingerprint]).0
+            XCTAssertEqual(try recipient.run(["--batch", "--import"], input: senderKey).2, 0)
+        }
+        let visible = [homedir.fingerprint, to.fingerprint]
+        let original = Data("Bcc: blind@example.test,\n hidden@example.test\n".utf8) + Self.testMessage
+        for sign in [false, true] {
+            var output: Data?
+            let receive: (Data?, Error?) -> Void = { output = $0; XCTAssertNil($1) }
+            if sign {
+                svc.signAndEncrypt(data: original, signerKeyID: homedir.fingerprint,
+                                   recipientFingerprints: visible, hiddenFingerprints: [bcc.fingerprint],
+                                   reply: receive)
+            } else {
+                svc.encrypt(data: original, recipientFingerprints: visible,
+                            hiddenFingerprints: [bcc.fingerprint], reply: receive)
+            }
+            let wire = try XCTUnwrap(output)
+            // The returned data is Mail's routing input, before SMTP transmission.
+            XCTAssertTrue(wire.starts(with: Data("Bcc: blind@example.test,\n hidden@example.test\n".utf8)))
+            let payload = try XCTUnwrap(IncomingPGP.encryptedContent(in: wire)).payload
+            let (_, status, _) = try svc.gpg(["--batch", "--status-fd", "2", "--list-only", "--decrypt"],
+                                             input: payload)
+            let ids = status.components(separatedBy: "\n").filter { $0.hasPrefix("[GNUPG:] ENC_TO ") }
+                .map { String($0.split(separator: " ")[2]) }
+            XCTAssertEqual(ids.count, 3)
+            XCTAssertEqual(ids.filter { $0 == "0000000000000000" }.count, 1)
+            for recipient in [homedir!, to, bcc] {
+                let (plain, result, code) = try recipient.run(["--batch", "--status-fd", "2", "--decrypt"],
+                                                              input: payload)
+                XCTAssertEqual(code, 0)
+                XCTAssertTrue(String(decoding: plain, as: UTF8.self).contains("Hello, MailGPG!"))
+                XCTAssertEqual(result.contains("[GNUPG:] VALIDSIG "), sign)
+                if recipient === bcc {
+                    let keys = try recipient.run(["--with-colons", "--list-secret-keys"]).0
+                    for line in String(decoding: keys, as: UTF8.self).split(separator: "\n")
+                        where line.hasPrefix("sec:") || line.hasPrefix("ssb:") {
+                        XCTAssertFalse(ids.contains(String(line.components(separatedBy: ":")[4])))
+                    }
+                }
+            }
+        }
+    }
+
+    func testMicalgMatchesActualSignature() throws {
+        for (hash, id) in [("SHA256", "8"), ("SHA512", "10")] {
+            try "digest-algo \(hash)\n".write(toFile: homedir.path + "/gpg.conf", atomically: true, encoding: .utf8)
+            var output: Data?
+            svc.sign(data: Self.testMessage, signerKeyID: homedir.fingerprint) { output = $0; XCTAssertNil($1) }
+            let wire = try XCTUnwrap(output)
+            XCTAssertTrue(String(decoding: wire, as: UTF8.self).contains("micalg=\"pgp-\(hash.lowercased())\""))
+            let message = try XCTUnwrap(SignedMessage(wire))
+            let path = homedir.path + "/test.asc"
+            try message.signature.write(to: URL(fileURLWithPath: path))
+            let (_, status, code) = try homedir.run(["--batch", "--status-fd", "2", "--verify", path, "-"],
+                                                     input: message.verificationData)
+            XCTAssertEqual(code, 0)
+            let valid = try XCTUnwrap(status.components(separatedBy: "\n").first { $0.hasPrefix("[GNUPG:] VALIDSIG ") })
+            XCTAssertEqual(String(valid.split(separator: " ")[9]), id)
+        }
+    }
+
+    func testMicalgRejectsMissingAmbiguousAndUnsupportedStatus() {
+        let record = "[GNUPG:] SIG_CREATED D 1 9 00 1 ABC"
+        XCTAssertEqual(svc.signatureAlgorithm(status: record), "pgp-sha384")
+        XCTAssertNil(svc.signatureAlgorithm(status: "gpg: SIG_CREATED D 1 8 00 1 ABC"))
+        XCTAssertNil(svc.signatureAlgorithm(status: record + "\n" + record))
+        XCTAssertNil(svc.signatureAlgorithm(status: "[GNUPG:] SIG_CREATED D 1 99 00 1 ABC"))
+    }
+}

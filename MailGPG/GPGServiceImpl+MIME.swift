@@ -164,7 +164,7 @@ extension GPGServiceImpl {
         return result
     }
 
-    func buildSignedMessage(original: Data, signedPart: Data, signature: Data) -> Data {
+    func buildSignedMessage(original: Data, signedPart: Data, signature: Data, micalg: String) -> Data {
         let boundary = "MailGPGSig_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         let (rawHeaders, _) = splitMessage(original)
 
@@ -183,7 +183,7 @@ extension GPGServiceImpl {
         //   4. Ensure MIME-Version: 1.0 is present.
         var headers = setHeader(
             "Content-Type",
-            to: "multipart/signed; micalg=\"pgp-sha256\";" +
+            to: "multipart/signed; micalg=\"\(micalg)\";" +
                 " protocol=\"application/pgp-signature\"; boundary=\"\(boundary)\"",
             in: rawHeaders)
         if origCTE != nil {
@@ -230,7 +230,8 @@ extension GPGServiceImpl {
         let eol = lineEnding(in: rawHeaders)
         let origCTE = foldedHeaderValue("content-transfer-encoding", in: rawHeaders)
 
-        // Build full RFC 2822 message with updated envelope headers.
+        // Mail derives SMTP recipients from this envelope. Preserve Bcc here.
+        // Mail removes it from the transmitted message after routing.
         var headers = setHeader(
             "Content-Type",
             to: "multipart/encrypted;" +

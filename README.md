@@ -54,9 +54,11 @@ If you do not have a private key yet, create one with GnuPG:
 - **Gateway mail** — read Base64-wrapped OpenPGP text from gpg4o and PGP/MIME payloads re-encoded by Exchange. For partitioned mail the viewer displays the decrypted text, without a separate encrypted HTML copy.
 - **Diagnostics** — the most recent decryption failure and retry advice stay in memory until cleared or the extension restarts. No message headers or key identifiers are stored in this diagnostic.
 - **Encrypt** outgoing emails to recipients with known public keys
+- **Blind copies** — MailGPG hides the OpenPGP key IDs of Bcc-only recipients. Keys shared with To, Cc or the sender remain visible. For messages with hidden keys, MailGPG skips extra recipients configured through GPG’s `encrypt-to` and `hidden-encrypt-to` options. The sender’s selected key is included explicitly.
+- **Signature metadata** — detached signatures use the hash reported by GPG in the MIME `micalg` parameter.
 - **Decrypt** incoming encrypted emails inline in Mail
-- **Verify** signatures on incoming signed emails
-- **Key lookup** — automatically fetches missing public keys from keyservers when encryption is enabled
+- **Verify** incoming signatures locally, including during indexing. If a signing key is missing, choose **Signature Details → Fetch Key and Verify** to send the key ID to your configured keyservers, import the public key and recheck the original message. The details show the new result immediately. Reopen the message to refresh Mail’s header. Check the fingerprint independently before trusting the key.
+- **Outgoing key lookup** — automatically fetches missing recipient keys from keyservers when encryption is enabled
 - **Recipient key pinning** — saves each address’s fingerprint after successful encryption. To change it, open the new key in Manage Keys, verify the fingerprint with the recipient through another channel, and choose **Replace pin** for that address. Changing GPG trust alone leaves pins unchanged.
 - **Key management** — import, delete, set trust levels, manage public and private keys
 - Per-compose controls via a panel in the Mail compose window

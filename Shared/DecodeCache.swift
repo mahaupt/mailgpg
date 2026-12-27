@@ -20,6 +20,10 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
         self.limit = limit
     }
 
+    func value(for key: String) -> Value? {
+        lock.withLock { entries[key] }
+    }
+
     func store(_ value: Value, for key: String) {
         lock.withLock { insert(value, for: key) }
     }

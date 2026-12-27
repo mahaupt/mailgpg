@@ -121,19 +121,19 @@ actor GPGService {
         }
     }
 
-    func encrypt(data: Data, recipientFingerprints: [String]) async throws -> Data {
+    func encrypt(data: Data, recipients: EncryptionRecipients) async throws -> Data {
         try await call { proxy, relay in
-            proxy.encrypt(data: data, recipientFingerprints: recipientFingerprints) { result, error in
+            proxy.encrypt(data: data, recipientFingerprints: recipients.visible, hiddenFingerprints: recipients.hidden) { result, error in
                 relay.resume(with: result, error: error)
             }
         }
     }
 
     func signAndEncrypt(data: Data, signerKeyID: String,
-                        recipientFingerprints: [String]) async throws -> Data {
+                        recipients: EncryptionRecipients) async throws -> Data {
         try await call { proxy, relay in
             proxy.signAndEncrypt(data: data, signerKeyID: signerKeyID,
-                                 recipientFingerprints: recipientFingerprints) { result, error in
+                                 recipientFingerprints: recipients.visible, hiddenFingerprints: recipients.hidden) { result, error in
                 relay.resume(with: result, error: error)
             }
         }
@@ -171,6 +171,16 @@ actor GPGService {
         } catch {
             reply(.failure(error))
         }
+    }
+
+    func fetchAndVerify(data: Data, keyID: String) async throws -> SecurityStatus {
+        let json: Data = try await call { proxy, relay in
+            proxy.fetchAndVerify(data: data, keyID: keyID) { result, error in
+                relay.resume(with: result, error: error)
+            }
+        }
+        let status = try xpcDecode(SecurityStatus.self, from: json)
+        return status.checkingSenderIdentity(from: SenderAddress.extract(from: data))
     }
 
     // MARK: - Key management

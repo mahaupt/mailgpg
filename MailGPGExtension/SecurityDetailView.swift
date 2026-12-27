@@ -4,7 +4,18 @@
 import SwiftUI
 
 struct SecurityDetailView: View {
-    let status: SecurityStatus
+    let initialStatus: SecurityStatus
+    let retry: (() async throws -> SecurityStatus)?
+    @State private var updatedStatus: SecurityStatus?
+    @State private var loading = false
+    @State private var feedback: String?
+
+    private var status: SecurityStatus { updatedStatus ?? initialStatus }
+
+    init(status: SecurityStatus, retry: (() async throws -> SecurityStatus)? = nil) {
+        initialStatus = status
+        self.retry = retry
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -41,9 +52,32 @@ struct SecurityDetailView: View {
 
             case .keyNotFound(let keyID):
                 LabeledRow(label: "Key ID", value: keyID)
-                Text("The signing key was not found in your local keychain and could not be retrieved from a keyserver.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let retry {
+                    Text("This sends the key ID to your configured keyservers and imports the public key into GPG.")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(loading ? "Checking…" : "Fetch Key and Verify") {
+                        loading = true
+                        feedback = nil
+                        Task {
+                            defer { loading = false }
+                            do {
+                                let result = try await retry()
+                                if case .keyNotFound = result {
+                                    feedback = "Signing key still missing. Check your keyservers or import it manually."
+                                } else {
+                                    updatedStatus = result
+                                }
+                            } catch {
+                                feedback = "Could not retrieve the key or recheck the signature."
+                            }
+                        }
+                    }
+                    .disabled(loading)
+                    if let feedback { Text(feedback).font(.caption).foregroundStyle(.orange) }
+                } else {
+                    Text("Reopen the message to check the signature again.").font(.caption)
+                }
 
             case .plain:
                 Text("This message was sent without OpenPGP encryption or signing.")
@@ -52,7 +86,7 @@ struct SecurityDetailView: View {
             }
         }
         .padding()
-        .frame(minWidth: 320)
+        .frame(width: 360)
     }
 
     // MARK: - Derived properties

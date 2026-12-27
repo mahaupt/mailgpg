@@ -642,8 +642,11 @@ final class DecodeCacheTests: XCTestCase {
         cache.store(1, for: "a")
         cache.store(2, for: "b")
         cache.store(3, for: "c")
+        XCTAssertNil(cache.value(for: "a"))
+        XCTAssertEqual(cache.value(for: "c"), 3)
         XCTAssertEqual(try cache.decode(key: "a", timeout: 1) { $0(4) }, 4)
         cache.removeAll()
+        XCTAssertNil(cache.value(for: "c"))
         XCTAssertEqual(try cache.decode(key: "c", timeout: 1) { $0(5) }, 5)
     }
 

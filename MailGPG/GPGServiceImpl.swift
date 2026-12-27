@@ -261,13 +261,17 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             // Mail.app compatibility) — SMTP transport restores the CRLF.
             let signedPartData = SignedMessage.canonical(signedPart)
             log.info("sign: signed part size=\(signedPartData.count) bytes (CRLF canonical), invoking gpg --detach-sign…")
-            let (sigData, stderr, code) = try gpg(
+            let (sigData, stderr, status, code) = try gpgWithStatus(
                 ["--detach-sign", "--armor", "--batch", "--yes",
                  "--local-user", signerKeyID],
                 input: signedPartData)
             if code == 0 {
                 log.info("sign: succeeded, sig size=\(sigData.count) bytes")
-                reply(buildSignedMessage(original: data, signedPart: signedPart, signature: sigData), nil)
+                guard let micalg = signatureAlgorithm(status: status) else {
+                    throw GPGXPCError.make(.gpgFailed, message: "GPG reported no supported signature hash.")
+                }
+                reply(buildSignedMessage(original: data, signedPart: signedPart,
+                                         signature: sigData, micalg: micalg), nil)
             } else {
                 let msg = signError(code: code, stderr: stderr)
                 log.error("sign: gpg failed with exit=\(code)")
@@ -279,20 +283,29 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         }
     }
 
-    func encrypt(data: Data, recipientFingerprints: [String],
+    private func recipientArguments(visible: [String], hidden: [String]) throws -> [String] {
+        // A configured encrypt-to entry could otherwise expose a blind recipient.
+        var args = hidden.isEmpty ? [String]() : ["--no-encrypt-to"]
+        for (option, fingerprints) in [("--recipient", visible), ("--hidden-recipient", hidden)] {
+            for fp in fingerprints {
+                let id = try validatedKeyIdentifier(fp, fieldName: "recipient fingerprint", allowShort: false)
+                args += [option, id]
+            }
+        }
+        return args
+    }
+
+    func encrypt(data: Data, recipientFingerprints: [String], hiddenFingerprints: [String] = [],
                  reply: @escaping (Data?, Error?) -> Void) {
         do {
-            let recipientFingerprints = try recipientFingerprints.map {
-                try validatedKeyIdentifier($0, fieldName: "recipient fingerprint", allowShort: false)
-            }
+            let recipients = try recipientArguments(visible: recipientFingerprints, hidden: hiddenFingerprints)
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
             let (rawHeaders, body) = splitMessage(data)
             let innerMIME = buildInnerMIMEEntity(rawHeaders: rawHeaders, body: body)
             // --trust-model always: don't prompt about key trust during batch operations.
-            // Each recipient gets a --recipient argument.
             var args = ["--encrypt", "--armor", "--batch", "--yes",
                         "--trust-model", "always"]
-            for fp in recipientFingerprints { args += ["--recipient", fp] }
+            args += recipients
             let (encData, stderr, code) = try gpg(args, input: innerMIME)
             guard code == 0 else {
                 throw GPGXPCError.make(.gpgFailed,
@@ -305,13 +318,11 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     }
 
     func signAndEncrypt(data: Data, signerKeyID: String,
-                        recipientFingerprints: [String],
+                        recipientFingerprints: [String], hiddenFingerprints: [String] = [],
                         reply: @escaping (Data?, Error?) -> Void) {
         do {
             let signerKeyID = try validatedKeyIdentifier(signerKeyID, fieldName: "signer key ID")
-            let recipientFingerprints = try recipientFingerprints.map {
-                try validatedKeyIdentifier($0, fieldName: "recipient fingerprint", allowShort: false)
-            }
+            let recipients = try recipientArguments(visible: recipientFingerprints, hidden: hiddenFingerprints)
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
             log.info("signAndEncrypt: polling card-status…")
             let cardResult = try? gpg(["--card-status"])
@@ -322,8 +333,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             // the encrypted envelope, so the recipient can verify after decrypting.
             var args = ["--sign", "--encrypt", "--armor", "--batch", "--yes",
                         "--trust-model", "always", "--local-user", signerKeyID]
-            for fp in recipientFingerprints { args += ["--recipient", fp] }
-            log.info("signAndEncrypt: invoking gpg for \(recipientFingerprints.count) recipient(s)")
+            args += recipients
+            log.info("signAndEncrypt: invoking gpg for \(recipientFingerprints.count + hiddenFingerprints.count) recipient(s)")
             let (encData, stderr, code) = try gpg(args, input: innerMIME)
             guard code == 0 else {
                 throw GPGXPCError.make(.gpgFailed, message: signError(code: code, stderr: stderr))
@@ -336,6 +347,14 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
 
     // MARK: - Incoming
 
+    // Override gpg.conf for passive Mail reads, including Spotlight indexing.
+    // Keep the user's agent and other local settings available.
+    static let localVerificationOptions = [
+        "--no-auto-key-retrieve", "--no-auto-key-import",
+        "--auto-key-locate", "clear,local", "--disable-dirmngr"
+    ]
+
+
     func decrypt(data: Data,
                  reply: @escaping (Data?, Data?, Error?) -> Void) {
         do {
@@ -345,31 +364,11 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             }
             let payload = content.payload
             let (plaintext, _, statusText, code) = try gpgWithStatus(
-                ["--decrypt", "--batch", "--yes"], input: payload)
+                Self.localVerificationOptions + ["--decrypt", "--batch", "--yes"], input: payload)
             if let failure = decryptionFailure(status: statusText, exitCode: code) {
                 throw GPGXPCError.make(failure, message: failure.decryptionAdvice)
             }
-            var status = parseDecryptStatus(status: statusText)
-
-            // If the embedded signature couldn't be verified due to a missing
-            // public key, try to fetch the sender's key and re-run the decrypt
-            // so we get a real GOODSIG/BADSIG result.
-            if case .keyNotFound(let missingKeyID) = status {
-                let senderEmail = extractFromEmail(from: data)
-                let fallbackKeyID = missingKeyID != "unknown" ? missingKeyID : nil
-                let keyFetched = (try? resolveKey(email: senderEmail, keyID: fallbackKeyID)) != nil
-
-                if keyFetched {
-                    let (_, _, statusText2, retryCode) = try gpgWithStatus(
-                        ["--decrypt", "--batch", "--yes"],
-                        input: payload)
-                    if let failure = decryptionFailure(status: statusText2, exitCode: retryCode) {
-                        throw GPGXPCError.make(failure, message: failure.decryptionAdvice)
-                    }
-                    status = parseDecryptStatus(status: statusText2)
-                    log.info("decrypt: re-verified after key fetch")
-                }
-            }
+            let status = parseDecryptStatus(status: statusText)
 
             // MEDecodedMessage requires a complete RFC 2822 message (headers + body).
             // GPG only returns the decrypted payload bytes; we must reconstruct
@@ -400,7 +399,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             }
 
             let (_, stderr, statusText, code) = try gpgWithStatus(
-                ["--verify", "--batch", sigURL.path, "-"],
+                Self.localVerificationOptions + ["--verify", "--batch", sigURL.path, "-"],
                 input: data)
             var parsedStatus = parseVerifyStatus(status: statusText)
             if code != 0, case .signed = parsedStatus {
@@ -411,6 +410,35 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             reply(try xpcEncode(status), nil)
         } catch {
             reply(nil, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))
+        }
+    }
+
+    /// Called only from the explicit action in the signature details.
+    func fetchAndVerify(data: Data, keyID: String, reply: @escaping (Data?, Error?) -> Void) {
+        fetchAndVerify(data: data, keyID: keyID, fetch: { id in
+            _ = try self.resolveKey(keyID: id)
+        }, reply: reply)
+    }
+
+    func fetchAndVerify(data: Data, keyID: String, fetch: (String) throws -> Void,
+                        reply: @escaping (Data?, Error?) -> Void) {
+        do {
+            let id = try validatedKeyIdentifier(keyID, fieldName: "signing key ID")
+            guard id.count >= 16, let kind = IncomingPGP.classify(data) else {
+                throw GPGXPCError.make(.encodingFailed)
+            }
+            // Importing a key proves nothing. Always check the original bytes again.
+            switch kind {
+            case .signed:
+                guard let message = SignedMessage(data) else { throw GPGXPCError.make(.incompleteMessage) }
+                try fetch(id)
+                verify(data: message.verificationData, signature: message.signature, reply: reply)
+            case .encrypted:
+                try fetch(id)
+                decrypt(data: data) { _, status, error in reply(status, error) }
+            }
+        } catch {
+            reply(nil, error as NSError)
         }
     }
 

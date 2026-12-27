@@ -141,21 +141,12 @@ final class GPGServiceConnection {
         // IS an NSObject and therefore castable to AnyHashable.
         let stringArray = classSet(NSArray.self, NSString.self)
 
-        // encrypt(data:recipientFingerprints:reply:) — argument index 1
-        interface.setClasses(
-            stringArray,
-            for: #selector(GPGXPCProtocol.encrypt(data:recipientFingerprints:reply:)),
-            argumentIndex: 1,
-            ofReply: false
-        )
-
-        // signAndEncrypt(data:signerKeyID:recipientFingerprints:reply:) — argument index 2
-        interface.setClasses(
-            stringArray,
-            for: #selector(GPGXPCProtocol.signAndEncrypt(data:signerKeyID:recipientFingerprints:reply:)),
-            argumentIndex: 2,
-            ofReply: false
-        )
+        let encrypt = #selector(GPGXPCProtocol.encrypt(data:recipientFingerprints:hiddenFingerprints:reply:))
+        let signAndEncrypt = #selector(GPGXPCProtocol.signAndEncrypt(data:signerKeyID:recipientFingerprints:hiddenFingerprints:reply:))
+        for index in 1...2 {
+            interface.setClasses(stringArray, for: encrypt, argumentIndex: index, ofReply: false)
+            interface.setClasses(stringArray, for: signAndEncrypt, argumentIndex: index + 1, ofReply: false)
+        }
     }
 
     /// Builds a `Set<AnyHashable>` from Obj-C class objects.

@@ -1,9 +1,23 @@
 // DiagnosticsView.swift
 // MailGPGExtension
 
+import Combine
 import SwiftUI
 
+@MainActor
+final class DecryptionDiagnostics: ObservableObject {
+    static let shared = DecryptionDiagnostics()
+    @Published var lastFailure: (date: Date, advice: String)?
+
+    nonisolated static func record(_ failure: GPGXPCError) {
+        Task { @MainActor in
+            shared.lastFailure = (Date(), failure.decryptionAdvice)
+        }
+    }
+}
+
 struct DiagnosticsView: View {
+    @ObservedObject private var diagnostics = DecryptionDiagnostics.shared
 
     @State private var status: SystemStatus? = nil
     @State private var loading = true
@@ -13,6 +27,13 @@ struct DiagnosticsView: View {
 
     var body: some View {
         List {
+            if let failure = diagnostics.lastFailure {
+                Section("Last decryption failure") {
+                    Text(failure.date, style: .time)
+                    Text(failure.advice)
+                    Button("Clear") { diagnostics.lastFailure = nil }
+                }
+            }
             if loading {
                 HStack {
                     ProgressView()

@@ -123,40 +123,28 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         isRevoked = try container.decode(Bool.self, forKey: .isRevoked)
     }
 
-    /// Choose the best usable signing key for `senderEmail`, honoring the user's
-    /// explicit default signing key when resolving multiple keys sharing an email.
+    func isUsableSenderKey(at now: Date) -> Bool {
+        hasSecretKey && !fingerprint.isEmpty && !isRevoked && (expiresAt.map { $0 > now } ?? true)
+    }
+
+    /// Never change an explicit identity silently, even when its key disappears.
     static func selectSigningKey(
         from keys: [KeyInfo],
         senderEmail: String,
         defaultFingerprint: String?,
+        overrides: [String: String] = [:],
         now: Date = Date()
     ) -> KeyInfo? {
-        let usable = keys.filter { !$0.isRevoked && ($0.expiresAt.map { $0 > now } ?? true) }
-        guard !usable.isEmpty else { return nil }
-
-        let normalizedSender = senderEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normalizedDefault = defaultFingerprint?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
-        let defaultKey: KeyInfo? = {
-            guard let fp = normalizedDefault, !fp.isEmpty else { return nil }
-            return usable.first { $0.fingerprint.uppercased() == fp }
-        }()
-
-        // 1. User's explicit default key, if it matches the sender address (resolves multi-key ambiguity)
-        if let defaultKey, !normalizedSender.isEmpty, defaultKey.matches(email: normalizedSender) {
-            return defaultKey
+        let address = senderEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matches = keys.filter { $0.isUsableSenderKey(at: now) && $0.matches(email: address) }
+        if let preferred = overrides[address] {
+            return matches.first { $0.fingerprint.caseInsensitiveCompare(preferred) == .orderedSame }
         }
-        // 2. Any usable key whose UIDs include the sender address
-        if !normalizedSender.isEmpty, let matched = usable.first(where: { $0.matches(email: normalizedSender) }) {
-            return matched
+        if matches.count == 1 { return matches.first }
+        guard let fallback = defaultFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return nil
         }
-        // 3. User's explicit default key as fallback when no key matches the sender address
-        if let defaultKey {
-            return defaultKey
-        }
-        // 4. First usable key
-        return usable.first
+        return matches.first { $0.fingerprint.caseInsensitiveCompare(fallback) == .orderedSame }
     }
 }
 

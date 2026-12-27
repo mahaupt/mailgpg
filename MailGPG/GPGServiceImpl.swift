@@ -340,19 +340,14 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                  reply: @escaping (Data?, Data?, Error?) -> Void) {
         do {
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
-            let payload = extractPGPPayload(from: data)
-            let (plaintext, stderr, statusText, code) = try gpgWithStatus(
-                ["--decrypt", "--batch", "--yes"],
-                input: payload)
-            // GPG exits non-zero (2) when the embedded signature can't be
-            // verified (e.g. sender's public key not in keychain), even though
-            // decryption itself succeeded. Treat DECRYPTION_OKAY as the
-            // authoritative success indicator and only hard-fail if we got
-            // neither that status nor a zero exit.
-            let decryptionOkay = hasStatus("DECRYPTION_OKAY", in: statusText)
-            guard code == 0 || decryptionOkay else {
-                throw GPGXPCError.make(.gpgFailed,
-                    message: "gpg decrypt failed (exit \(code)): \(stderr)")
+            guard let content = IncomingPGP.encryptedContent(in: data) else {
+                throw GPGXPCError.make(.incompleteMessage)
+            }
+            let payload = content.payload
+            let (plaintext, _, statusText, code) = try gpgWithStatus(
+                ["--decrypt", "--batch", "--yes"], input: payload)
+            if let failure = decryptionFailure(status: statusText, exitCode: code) {
+                throw GPGXPCError.make(failure, message: failure.decryptionAdvice)
             }
             var status = parseDecryptStatus(status: statusText)
 
@@ -365,9 +360,12 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 let keyFetched = (try? resolveKey(email: senderEmail, keyID: fallbackKeyID)) != nil
 
                 if keyFetched {
-                    let (_, _, statusText2, _) = try gpgWithStatus(
+                    let (_, _, statusText2, retryCode) = try gpgWithStatus(
                         ["--decrypt", "--batch", "--yes"],
                         input: payload)
+                    if let failure = decryptionFailure(status: statusText2, exitCode: retryCode) {
+                        throw GPGXPCError.make(failure, message: failure.decryptionAdvice)
+                    }
                     status = parseDecryptStatus(status: statusText2)
                     log.info("decrypt: re-verified after key fetch")
                 }
@@ -376,7 +374,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             // MEDecodedMessage requires a complete RFC 2822 message (headers + body).
             // GPG only returns the decrypted payload bytes; we must reconstruct
             // the full message from the outer envelope headers.
-            let reconstructed = reconstructDecryptedMessage(original: data, plaintext: plaintext)
+            let reconstructed = reconstructDecryptedMessage(original: data, plaintext: plaintext, content: content)
             reply(reconstructed, try xpcEncode(enrichWithTrust(status)), nil)
         } catch {
             reply(nil, nil, error as NSError)
@@ -385,7 +383,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
 
     func verify(data: Data, signature: Data,
                 reply: @escaping (Data?, Error?) -> Void) {
-        _ = try? GPGAgent.ensureRunning()
+        if gnupgHome == nil { _ = try? GPGAgent.ensureRunning() }
         // Keep only the detached signature on disk; stream the signed data via stdin.
         let tmp     = FileManager.default.temporaryDirectory
         let sigURL  = tmp.appendingPathComponent(UUID().uuidString + ".asc")

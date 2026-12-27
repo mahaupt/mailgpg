@@ -21,9 +21,6 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private nonisolated static let inlinePGPMessageMarker = Data("-----BEGIN PGP MESSAGE-----".utf8)
-    private nonisolated static let inlinePGPSignedMarker = Data("-----BEGIN PGP SIGNED MESSAGE-----".utf8)
-
     private func cachedEncodeResult(for key: String?) -> MEMessageEncodingResult? {
         guard let key else { return nil }
         cacheLock.lock()
@@ -225,29 +222,19 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 log.info("encode: fetching secret keys via XPC…")
                 let secretKeys = try await GPGService.shared.listSecretKeys()
                 let defaultFingerprint = await GPGService.shared.getDefaultSigningKey()
-                let signerKey = KeyInfo.selectSigningKey(
+                guard let signerKey = KeyInfo.selectSigningKey(
                     from: secretKeys,
                     senderEmail: senderEmail,
-                    defaultFingerprint: defaultFingerprint)
-                log.info("encode: \(secretKeys.count) secret key(s), selected=\(signerKey?.keyID ?? "none")")
-
-                // When encrypting, include the sender's key so the sent copy is
-                // decryptable. Without this, Mail's indexer calls decodedMessage on
-                // the sent message, decryption fails, and the error triggers a KVO
-                // re-entrancy crash in Mail.app.
-                var encryptFingerprints = Array(recipients.values)
-                if shouldEncrypt, let sk = signerKey {
-                    encryptFingerprints.append(sk.fingerprint)
-                    log.info("encode: added sender key to encryption recipients")
+                    defaultFingerprint: defaultFingerprint,
+                    overrides: await GPGService.shared.signingKeyOverrides()) else {
+                    throw GPGXPCError.make(.keyNotFound, message:
+                        "No unique private key for \(senderEmail). Check Manage Keys → My Keys and select a matching key for this address.")
                 }
 
-                if shouldSign && signerKey == nil {
-                    log.error("encode: no usable secret key found for sender")
-                    completionHandler(MEMessageEncodingResult(
-                        encodedMessage: nil,
-                        signingError: GPGXPCError.make(.keyNotFound, message: "No secret key found for \(senderEmail)"),
-                        encryptionError: nil))
-                    return
+                // Keep the sent copy readable, even for encrypt-only sends.
+                var encryptFingerprints = Array(recipients.values)
+                if shouldEncrypt, !encryptFingerprints.contains(signerKey.fingerprint) {
+                    encryptFingerprints.append(signerKey.fingerprint)
                 }
 
                 // Compose annotations may predate a pin change in another window.
@@ -260,7 +247,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                         messageData: body,
                         shouldSign: shouldSign,
                         shouldEncrypt: shouldEncrypt,
-                        signerFingerprint: signerKey?.fingerprint,
+                        signerFingerprint: signerKey.fingerprint,
                         recipientFingerprints: encryptFingerprints)
                 }
                 if let cached = self.cachedEncodeResult(for: encodeCacheKey) {
@@ -270,14 +257,6 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 }
 
                 if shouldSign {
-                    guard let signerKey else {
-                        log.error("encode: no usable secret key found for sender")
-                        completionHandler(MEMessageEncodingResult(
-                            encodedMessage: nil,
-                            signingError: GPGXPCError.make(.keyNotFound, message: "No secret key found for \(senderEmail)"),
-                            encryptionError: nil))
-                        return
-                    }
                     log.info("encode: signing with selected sender key")
 
                     if shouldEncrypt {
@@ -422,36 +401,9 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         return eohRange.map { data[..<$0.lowerBound] } ?? data.prefix(4096)
     }
 
-    private nonisolated static func containsASCII(_ needle: Data, in data: Data) -> Bool {
-        data.range(of: needle) != nil
-    }
-
     func decodedMessage(forMessageData data: Data) -> MEDecodedMessage? {
-        // Quick pre-check: only process messages that look like PGP content.
-        // Returning nil for everything else tells Mail "not my message" and avoids:
-        //   - unnecessary XPC round-trips for plaintext mail
-        //   - calling gpg --decrypt on multipart/signed mails we just sent, which
-        //     would produce a spurious "decryption failed" banner in Sent
-        // Scan the entire header block rather than a fixed byte prefix: routing
-        // headers added by Gmail, Exchange, etc. (DKIM, ARC, Received, ...) can
-        // push Content-Type well past 4 KB.
-        let headerData = Data(Self.headerBlock(in: data))
-        let preview = String(decoding: headerData, as: UTF8.self).lowercased()
-        // For inline PGP (e.g. Mailvelope), the PGP block is in the body, not the headers.
-        // Check for ASCII armor markers as bytes so normal large messages do not
-        // pay the cost of converting the whole body to a Swift String.
-        let isMIMEEncrypted = preview.contains("multipart/encrypted")
-                           && preview.contains("application/pgp-encrypted")
-        let isMIMESigned    = preview.contains("multipart/signed")
-                           && preview.contains("application/pgp-signature")
-        let isInlinePGP     = Self.containsASCII(Self.inlinePGPMessageMarker, in: data)
-        let isInlineSigned  = Self.containsASCII(Self.inlinePGPSignedMarker, in: data)
-        let isEncrypted = isMIMEEncrypted || isInlinePGP
-        let isSigned    = isMIMESigned    || isInlineSigned
-
-        log.debug("decodedMessage: \(data.count) bytes — encrypted=\(isEncrypted) signed=\(isSigned)")
-
-        guard isEncrypted || isSigned else { return nil }
+        guard let kind = IncomingPGP.classify(data) else { return nil }
+        let isEncrypted = kind == .encrypted
         do {
             // Decryption may involve an interactive passphrase prompt.
             return try decodeCache.decode(key: Self.contentKey(data), timeout: isEncrypted ? 60 : 5) { finish in
@@ -510,6 +462,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 }
                 finish(Self.makeDecodedMessage(data: plaintext, status: status, wasEncrypted: true, banner: banner))
             } catch {
+                DecryptionDiagnostics.record(GPGXPCError(nsError: error) ?? .gpgFailed)
                 Self.logNSError(error as NSError, prefix: "decodedMessage: decrypt error")
                 finish(nil)
             }

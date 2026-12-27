@@ -140,6 +140,37 @@ extension GPGServiceImpl {
 
     // MARK: - GPG status parsers
 
+    /// Read the entire private status stream before trusting plaintext.
+    /// A missing key for one recipient is normal if another key succeeded.
+    func decryptionFailure(status: String, exitCode: Int32) -> GPGXPCError? {
+        var okay = false
+        var failed = false
+        var reason: GPGXPCError?
+        for line in status.components(separatedBy: "\n") {
+            let fields = statusFields(of: line)
+            switch fields.first {
+            case "BADMDC", "ERRMDC": return .integrityFailure
+            case "DECRYPTION_FAILED": failed = true
+            case "DECRYPTION_OKAY": okay = true
+            case "NO_SECKEY": reason = reason ?? .missingSecretKey
+            case "NODATA": reason = reason ?? .incompleteMessage
+            case "ERROR", "FAILURE":
+                guard fields.count >= 3, let code = UInt32(fields[2]) else { continue }
+                // libgpg-error puts the source in the high bits.
+                switch code & 0xffff {
+                case 99, 198: reason = .promptCancelled
+                case 77, 78, 257...281, 16383:
+                    if reason != .promptCancelled { reason = .agentUnavailable }
+                default: break
+                }
+            default: break
+            }
+        }
+        if failed { return reason ?? .gpgFailed }
+        if okay { return nil }
+        return reason ?? (exitCode == 0 ? nil : .gpgFailed)
+    }
+
     /// Parse the `[GNUPG:]` status lines captured from GPG's private status file.
     ///
     /// Key status tokens:

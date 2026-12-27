@@ -240,6 +240,14 @@ final class ParsingTests: XCTestCase {
             expiresAt: nil,
             isRevoked: false)
 
+        let keys = [oldKey, newKey]
+        XCTAssertNil(KeyInfo.selectSigningKey(from: keys, senderEmail: "user@gmail.com", defaultFingerprint: nil))
+        let overrides = ["user@gmail.com": oldKey.fingerprint.lowercased()]
+        XCTAssertEqual(KeyInfo.selectSigningKey(from: keys, senderEmail: " USER@GMAIL.COM ",
+            defaultFingerprint: newKey.fingerprint, overrides: overrides), oldKey)
+        XCTAssertNil(KeyInfo.selectSigningKey(from: [newKey], senderEmail: "user@gmail.com",
+            defaultFingerprint: newKey.fingerprint, overrides: overrides))
+
         let selectedForGmail = KeyInfo.selectSigningKey(
             from: [oldKey, newKey],
             senderEmail: "user@gmail.com",
@@ -249,7 +257,7 @@ final class ParsingTests: XCTestCase {
         let selectedForDomain = KeyInfo.selectSigningKey(
             from: [oldKey, newKey],
             senderEmail: "user@example.cn",
-            defaultFingerprint: newKey.fingerprint)
+            defaultFingerprint: newKey.fingerprint, overrides: overrides)
         XCTAssertEqual(selectedForDomain?.fingerprint, newKey.fingerprint)
     }
 
@@ -356,7 +364,7 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(selected?.fingerprint, workKey.fingerprint)
     }
 
-    func testSelectSigningKey_fallsBackToDefaultWhenNoEmailMatches() {
+    func testSelectSigningKey_rejectsUnrelatedDefault() {
         let keyA = KeyInfo(
             fingerprint: "1111111111111111111111111111111111111111",
             keyID: "11111111",
@@ -382,7 +390,7 @@ final class ParsingTests: XCTestCase {
             from: [keyA, keyB],
             senderEmail: "unmatched@example.org",
             defaultFingerprint: keyB.fingerprint)
-        XCTAssertEqual(selected?.fingerprint, keyB.fingerprint)
+        XCTAssertNil(selected)
     }
 
     func testSelectSigningKey_skipsRevokedAndExpiredDefault() {
@@ -451,6 +459,48 @@ final class ParsingTests: XCTestCase {
     }
 
     // MARK: - parseDecryptStatus
+
+    func testXPCReplyAndDisconnectOnlyResumeOnce() async throws {
+        let value: Int = try await withCheckedThrowingContinuation { continuation in
+            let relay = OneShotRelay(continuation)
+            relay.resume(returning: 42)
+            relay.resume(throwing: URLError(.networkConnectionLost))
+        }
+        XCTAssertEqual(value, 42)
+        do {
+            let _: Int = try await withCheckedThrowingContinuation { continuation in
+                let relay = OneShotRelay(continuation)
+                relay.resume(throwing: URLError(.networkConnectionLost))
+                relay.resume(returning: 42)
+            }
+            XCTFail("Expected a disconnect")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+        }
+    }
+
+    func testExplicitDecryptionFailureOutranksSuccessAndSignature() {
+        let status = "[GNUPG:] DECRYPTION_OKAY\n[GNUPG:] GOODSIG ABC Alice\n[GNUPG:] DECRYPTION_FAILED"
+        XCTAssertEqual(svc.decryptionFailure(status: status, exitCode: 0), .gpgFailed)
+        XCTAssertEqual(svc.decryptionFailure(status: status + "\n[GNUPG:] BADMDC", exitCode: 2), .integrityFailure)
+        XCTAssertNil(svc.decryptionFailure(status: "[GNUPG:] DECRYPTION_OKAY\n[GNUPG:] NO_PUBKEY ABC", exitCode: 2))
+    }
+
+    func testMissingSecretKeyOnlyFailsWhenNoRecipientSucceeded() {
+        let status = "[GNUPG:] NO_SECKEY ABC"
+        XCTAssertEqual(svc.decryptionFailure(status: status, exitCode: 2), .missingSecretKey)
+        XCTAssertNil(svc.decryptionFailure(status: status + "\n[GNUPG:] DECRYPTION_OKAY", exitCode: 0))
+    }
+
+    func testTemporaryDecryptionFailures() {
+        for code in [77, 78, 16383] {
+            XCTAssertEqual(svc.decryptionFailure(status: "[GNUPG:] ERROR pkdecrypt_failed \(code)", exitCode: 2), .agentUnavailable)
+        }
+        let cancel = "[GNUPG:] FAILURE decrypt \(65536 + 99)\n[GNUPG:] DECRYPTION_FAILED"
+        XCTAssertEqual(svc.decryptionFailure(status: cancel, exitCode: 2), .promptCancelled)
+        XCTAssertEqual(svc.decryptionFailure(status: "[GNUPG:] NODATA 1", exitCode: 2), .incompleteMessage)
+        XCTAssertNil(svc.decryptionFailure(status: "[GNUPG:] GOODSIG ABC [GNUPG:] BADMDC", exitCode: 0))
+    }
 
     func testParseDecryptStatus_encryptedOnly() {
         let statusText = """

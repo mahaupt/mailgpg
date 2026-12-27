@@ -202,6 +202,82 @@ final class MIMEHelpersTests: XCTestCase {
         XCTAssert(result.contains("\r\n"))
     }
 
+    func testPartitionedArmorNeedsAMessageBody() {
+        let armor = "-----BEGIN PGP MESSAGE-----\nabc\n-----END PGP MESSAGE-----"
+        let base64 = Data(armor.utf8).base64EncodedString(options: .lineLength64Characters)
+        let header = "Content-Type: multipart/mixed;\r\n boundary = \"outer;1\"\r\n\r\n--outer;1\r\n"
+        let text = "Content-Type: text/plain\r\nContent-Transfer-Encoding: BASE64\r\n\r\n\(base64)"
+        let file = "Content-Type: application/octet-stream; name=PGPexch.htm.pgp\r\n\r\n\(base64)"
+        let footer = "\r\n--outer;1--\r\n"
+        let message = Data((header + text + "\r\n--outer;1\r\n" + file + footer).utf8)
+        XCTAssertEqual(IncomingPGP.classify(message), .encrypted)
+        XCTAssertEqual(svc.extractPGPPayload(from: message), Data(armor.utf8))
+
+        for attachment in [file, "Content-Disposition: attachment\r\n" + text,
+                           "Content-Disposition: inline; filename*=UTF-8''file.txt\r\n" + text,
+                           "Content-Type: text/plain; name=note.txt\r\n\r\n" + armor] {
+            let readable = header + "Content-Type: text/plain\r\n\r\nHi\r\n--outer;1\r\n" + attachment + footer
+            XCTAssertNil(IncomingPGP.classify(Data(readable.utf8)))
+        }
+        XCTAssertNil(IncomingPGP.classify(Data("Subject: Hello\n\nOrdinary mail".utf8)))
+        XCTAssertNil(IncomingPGP.classify(Data("Subject: Hello\n\n\(base64)".utf8)))
+        XCTAssertEqual(IncomingPGP.classify(Data("From: a\n\n\(armor)".utf8)), .encrypted)
+    }
+
+    func testSignedMessageQuotingArmorIsVerified() {
+        let message = """
+            Content-Type: multipart/signed; protocol="application/pgp-signature"; boundary=b
+
+            --b
+            Content-Type: text/plain
+
+            -----BEGIN PGP MESSAGE-----
+            quoted
+            -----END PGP MESSAGE-----
+            --b--
+            """
+        XCTAssertEqual(IncomingPGP.classify(Data(message.utf8)), .signed)
+    }
+
+    func testGatewayEncodingsPreserveBinaryCiphertext() {
+        let binary = Data([0, 255, 128, 61, 13, 10, 32])
+        for (cte, encoded) in [("base64", binary.base64EncodedString()), ("quoted-printable", "=00=FF=\n=80=3D=0D=0A=20")] {
+            let body = "--B\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: \(cte)\n\n\(encoded)\n--B\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n--B--"
+            for type in ["multipart/encrypted; protocol=\"application/pgp-encrypted\"", "multipart/mixed"] {
+                let message = Data("Content-Type: \(type); boundary=B\n\n\(body)".utf8)
+                XCTAssertEqual(IncomingPGP.classify(message), .encrypted)
+                XCTAssertEqual(svc.extractPGPPayload(from: message), binary)
+            }
+        }
+    }
+
+    func testReorderedCiphertextWithExtraPart() {
+        let message = """
+            Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b"
+
+            --b
+            Content-Type: application/octet-stream
+
+            ciphertext
+            --b
+            Content-Type: text/plain
+
+            gateway note
+            --b
+            Content-Type: application/pgp-encrypted
+
+            Version: 1
+            --b--
+            """
+        XCTAssertEqual(svc.extractPGPPayload(from: Data(message.utf8)), Data("ciphertext".utf8))
+    }
+
+    func testAmbiguousCiphertextIsNotSelected() {
+        let part = "--b\nContent-Type: application/octet-stream\n\nbytes\n"
+        let header = "Content-Type: multipart/encrypted; boundary=b\n\n"
+        XCTAssertNil(IncomingPGP.encryptedContent(in: Data((header + part + part + "--b--").utf8)))
+    }
+
     // MARK: - extractPGPPayload
 
     func testExtractPGPPayload_multipartEncrypted() {

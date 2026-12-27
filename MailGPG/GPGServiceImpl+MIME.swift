@@ -8,47 +8,9 @@ extension GPGServiceImpl {
 
     // MARK: - RFC 2822 / MIME helpers
 
-    /// Decode a quoted-printable encoded body (RFC 2045) into raw bytes.
-    /// Decoding to Data first preserves multi-byte UTF-8 sequences (e.g. =C3=A9 → é)
-    /// instead of mapping each =XX byte to a separate UnicodeScalar.
-    private func decodeQuotedPrintableData(_ s: String) -> Data {
-        let bytes = Array(s.utf8)
-        var result: [UInt8] = []
-        result.reserveCapacity(bytes.count)
-
-        func isHex(_ b: UInt8) -> Bool {
-            (48...57).contains(b) || (65...70).contains(b) || (97...102).contains(b)
-        }
-        func hexVal(_ b: UInt8) -> UInt8 {
-            switch b {
-            case 48...57:  return b - 48
-            case 65...70:  return b - 55
-            default:       return b - 87
-            }
-        }
-
-        var i = 0
-        while i < bytes.count {
-            if bytes[i] == 61 { // '='
-                // soft line break =\r\n
-                if i + 2 < bytes.count, bytes[i+1] == 13, bytes[i+2] == 10 { i += 3; continue }
-                // soft line break =\n
-                if i + 1 < bytes.count, bytes[i+1] == 10 { i += 2; continue }
-                // =XX hex pair
-                if i + 2 < bytes.count, isHex(bytes[i+1]), isHex(bytes[i+2]) {
-                    result.append((hexVal(bytes[i+1]) << 4) | hexVal(bytes[i+2]))
-                    i += 3; continue
-                }
-            }
-            result.append(bytes[i])
-            i += 1
-        }
-        return Data(result)
-    }
-
     /// Decode a quoted-printable encoded string (RFC 2045) into Unicode text.
     func decodeQuotedPrintable(_ s: String) -> String {
-        let data = decodeQuotedPrintableData(s)
+        let data = IncomingPGP.quotedPrintable(Data(s.utf8))
         return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
     }
 
@@ -167,7 +129,7 @@ extension GPGServiceImpl {
         let type = contentType.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
         guard depth < 16, type.hasPrefix("multipart/"),
               type != "multipart/signed", type != "multipart/encrypted",
-              let boundary = headerParameter("boundary", in: contentType) else { return body }
+              let boundary = IncomingPGP.parameter("boundary", in: contentType) else { return body }
 
         // Keep delimiters, preamble, epilogue and unchanged siblings byte-for-byte.
         var result = Data()
@@ -184,9 +146,9 @@ extension GPGServiceImpl {
                 guard nested != payload else { continue }
                 replacement = part[..<separator.upperBound] + nested
             } else {
-                guard encoding == "quoted-printable", isFileAttachment(headers, contentType: partType),
+                guard encoding == "quoted-printable", IncomingPGP.isFileAttachment(headers, contentType: partType),
                       let text = String(data: payload, encoding: .ascii) else { continue }
-                let bytes = decodeQuotedPrintableData(text)
+                let bytes = IncomingPGP.quotedPrintable(Data(text.utf8))
                 let eol = lineEnding(in: headers)
                 var options: Data.Base64EncodingOptions = [.lineLength76Characters]
                 if eol == "\n" { options.insert(.endLineWithLineFeed) }
@@ -200,14 +162,6 @@ extension GPGServiceImpl {
         guard cursor != body.startIndex else { return body }
         result.append(body[cursor...])
         return result
-    }
-
-    private func isFileAttachment(_ headers: String, contentType: String) -> Bool {
-        let disposition = foldedHeaderValue("content-disposition", in: headers) ?? ""
-        let kind = disposition.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces)
-        return kind.lowercased() == "attachment"
-            || disposition.range(of: #";\s*filename(?:\*\d*)?\*?\s*="#, options: [.regularExpression, .caseInsensitive]) != nil
-            || contentType.range(of: #";\s*name(?:\*\d*)?\*?\s*="#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     func buildSignedMessage(original: Data, signedPart: Data, signature: Data) -> Data {
@@ -318,61 +272,7 @@ extension GPGServiceImpl {
     /// Extract a header value from a block of RFC 2822 headers, collecting
     /// folded (multi-line) continuation lines.
     func foldedHeaderValue(_ name: String, in headers: String) -> String? {
-        let lines = headerLines(from: headers)
-        let prefix = name.lowercased() + ":"
-        var result: String? = nil
-        for (i, line) in lines.enumerated() {
-            if result != nil {
-                if line.hasPrefix(" ") || line.hasPrefix("\t") {
-                    result! += " " + line.trimmingCharacters(in: .whitespaces)
-                } else {
-                    break
-                }
-            } else if line.lowercased().hasPrefix(prefix) {
-                result = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-                // peek at the next line for continuations
-                if i + 1 < lines.count,
-                   lines[i + 1].hasPrefix(" ") || lines[i + 1].hasPrefix("\t") {
-                    continue  // will be picked up in the next iteration
-                }
-                break
-            }
-        }
-        return result
-    }
-
-    // MARK: - Inline PGP helpers
-
-    /// Extract a named parameter value from a MIME header value string.
-    /// e.g. headerParameter("boundary", in: "multipart/alternative; boundary=\"ABC\"") → "ABC"
-    private func headerParameter(_ name: String, in headerValue: String) -> String? {
-        let lower = headerValue.lowercased()
-        let needle = name.lowercased() + "="
-        guard let range = lower.range(of: needle) else { return nil }
-        let start = headerValue[range.upperBound...]
-        if start.hasPrefix("\"") {
-            let afterQuote = start.index(after: start.startIndex)
-            guard let endQuote = start[afterQuote...].firstIndex(of: "\"") else { return nil }
-            return String(start[afterQuote..<endQuote])
-        }
-        let end = start.firstIndex(where: { ";,\r\n \t".contains($0) }) ?? start.endIndex
-        return String(start[..<end])
-    }
-
-    /// Decode a MIME part body according to its Content-Transfer-Encoding.
-    private func decodedTransferBody(_ body: String, encoding: String?) -> String {
-        switch encoding?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "quoted-printable":
-            return decodeQuotedPrintable(body)
-        case "base64":
-            if let data = Data(base64Encoded: body, options: .ignoreUnknownCharacters),
-               let str = String(data: data, encoding: .utf8) {
-                return str
-            }
-            return body
-        default:
-            return body
-        }
+        IncomingPGP.header(name, in: headers)
     }
 
     /// Normalize all line endings in text to the given style.
@@ -381,72 +281,8 @@ extension GPGServiceImpl {
         return eol == "\r\n" ? lf.replacingOccurrences(of: "\n", with: "\r\n") : lf
     }
 
-    /// Find the range of the first inline PGP block in a decoded body string.
-    private func inlinePGPRange(in body: String) -> Range<String.Index>? {
-        guard let start = body.range(of: "-----BEGIN PGP MESSAGE-----"),
-              let end = body.range(of: "-----END PGP MESSAGE-----",
-                                   range: start.lowerBound..<body.endIndex)
-        else { return nil }
-        return start.lowerBound..<end.upperBound
-    }
-
-    /// Find the text/plain part in a message, decode its content-transfer-encoding,
-    /// and return the envelope headers, part content-type, and decoded body text.
-    /// Handles top-level text/plain and one level of multipart (alternative/mixed).
-    private func findTextPlainBody(in message: String) -> (envelopeHeaders: String, contentType: String, decodedBody: String)? {
-        let (headers, bodyData) = splitMessage(message.data(using: .utf8) ?? Data())
-        let body = String(data: bodyData, encoding: .utf8) ?? ""
-        let ct = foldedHeaderValue("content-type", in: headers) ?? "text/plain; charset=utf-8"
-
-        if ct.lowercased().contains("multipart/"),
-           let boundary = headerParameter("boundary", in: ct) {
-            for part in MIMEBoundary.parts(in: bodyData, boundary: boundary) {
-                let (partHeaders, partBodyData) = splitMessage(part)
-                let partCT = foldedHeaderValue("content-type", in: partHeaders) ?? "text/plain; charset=utf-8"
-                guard partCT.lowercased().hasPrefix("text/plain") else { continue }
-                let cte = foldedHeaderValue("content-transfer-encoding", in: partHeaders)
-                let partBody = String(data: partBodyData, encoding: .utf8) ?? ""
-                return (headers, partCT, decodedTransferBody(partBody, encoding: cte))
-            }
-            return nil
-        }
-
-        guard ct.lowercased().hasPrefix("text/plain") else { return nil }
-        let cte = foldedHeaderValue("content-transfer-encoding", in: headers)
-        return (headers, ct, decodedTransferBody(body, encoding: cte))
-    }
-
-    /// Extract the raw PGP ciphertext from an incoming message so GPG can decrypt it.
-    /// Handles both multipart/encrypted (RFC 3156) and inline PGP.
     func extractPGPPayload(from data: Data) -> Data {
-        guard let str = String(data: data, encoding: .utf8) else { return data }
-
-        // ── multipart/encrypted (RFC 3156) ───────────────────────────────────
-        let (headers, body) = splitMessage(data)
-        if let ct = foldedHeaderValue("content-type", in: headers),
-           ct.lowercased().contains("multipart/encrypted"),
-           let boundary = headerParameter("boundary", in: ct) {
-            let parts = MIMEBoundary.parts(in: body, boundary: boundary)
-            if parts.count == 2, let separator = MIMEBoundary.separator(in: parts[1]) {
-                let pgp = String(decoding: parts[1][separator.upperBound...], as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return Data(pgp.utf8)
-            }
-        }
-
-        // ── inline PGP ──────────────────────────────────────────────────────
-        // Try MIME-aware extraction first (decodes CTE, finds text/plain part)
-        if let (_, _, decodedBody) = findTextPlainBody(in: str),
-           let range = inlinePGPRange(in: decodedBody) {
-            return String(decodedBody[range]).data(using: .utf8) ?? data
-        }
-
-        // Fallback: raw search on the whole message
-        if let range = inlinePGPRange(in: str) {
-            return String(str[range]).data(using: .utf8) ?? data
-        }
-
-        return data
+        IncomingPGP.encryptedContent(in: data)?.payload ?? data
     }
 
     /// Reconstruct a complete RFC 2822 message from the outer encrypted envelope
@@ -463,13 +299,12 @@ extension GPGServiceImpl {
     ///  • Body-only (used by our own outgoing messages):
     ///    the decrypted bytes are the raw body with no headers. We default to
     ///    text/plain and use the raw bytes as the body.
-    func reconstructDecryptedMessage(original: Data, plaintext: Data) -> Data {
-        let plaintextStr = String(data: plaintext, encoding: .utf8) ?? ""
-
+    func reconstructDecryptedMessage(original: Data, plaintext: Data,
+                                     content: IncomingPGP.Content? = nil) -> Data {
         // ── inline PGP: replace just the encrypted block, keep surrounding text ──
-        if let originalStr = String(data: original, encoding: .utf8),
-           let (envHeaders, partCT, decodedBody) = findTextPlainBody(in: originalStr),
-           let pgpRange = inlinePGPRange(in: decodedBody) {
+        if case let .inline(partCT, decodedBody, pgpRange) = content ?? IncomingPGP.encryptedContent(in: original) {
+            let plaintextStr = String(decoding: plaintext, as: UTF8.self)
+            let envHeaders = splitMessage(original).headers
             log.info("decrypt: rebuilt inline PGP message as text/plain")
             let eol = lineEnding(in: envHeaders)
             let rewrittenBody = decodedBody.replacingCharacters(in: pgpRange, with: plaintextStr)

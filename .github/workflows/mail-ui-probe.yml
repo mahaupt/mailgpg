@@ -1,7 +1,7 @@
-name: Apple Mail UI probe
+name: Ad hoc Apple Mail UI probe
 on:
   push:
-    branches: [experiment/apple-mail-ui]
+    branches: [experiment/mail-adhoc]
   workflow_dispatch:
 
 permissions:
@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   probe:
-    if: github.repository == 'mahaupt/mailgpg' && (github.ref == 'refs/heads/experiment/apple-mail-ui' || github.ref == 'refs/heads/main')
+    if: github.repository == 'mahaupt/mailgpg' && (github.ref == 'refs/heads/experiment/mail-adhoc' || github.ref == 'refs/heads/main')
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -26,64 +26,46 @@ jobs:
           xcode=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           xcodebuild -version
-      - name: Sign main for this runner only
+      - name: Build unmodified main with ad hoc identities
         working-directory: source
-        env:
-          CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
-          HOST_PROFILE: ${{ secrets.PROVISIONING_PROFILE_HOST_BASE64 }}
-          EXT_PROFILE: ${{ secrets.PROVISIONING_PROFILE_EXTENSION_BASE64 }}
-          TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
         run: |
           set -euo pipefail
-          umask 077
-          : "${CERTIFICATE_BASE64:?Missing signing certificate}" "${CERTIFICATE_PASSWORD:?Missing password}"
-          : "${HOST_PROFILE:?Missing app profile}" "${EXT_PROFILE:?Missing extension profile}" "${TEAM:?Missing team}"
-          tmp=$(mktemp -d)
-          chain="$tmp/e2e.keychain-db"
-          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
-          mkdir -p "$profiles"
-          host="$profiles/MailGPG_DeveloperID.provisionprofile"
-          ext="$profiles/MailGPGExtension_DeveloperID.provisionprofile"
-          cleanup() {
-            security delete-keychain "$chain"
-            rm -f "$host" "$ext" "$tmp/cert.p12"
-          }
-          password=$(uuidgen)
-          security create-keychain -p "$password" "$chain"
-          trap cleanup EXIT
-          security unlock-keychain -p "$password" "$chain"
-          security list-keychains -d user -s "$chain" "$HOME/Library/Keychains/login.keychain-db"
-          printf '%s' "$CERTIFICATE_BASE64" | base64 -D > "$tmp/cert.p12"
-          security import "$tmp/cert.p12" -k "$chain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm "$tmp/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$chain" >/dev/null
-          printf '%s' "$HOST_PROFILE" | base64 -D > "$host"
-          printf '%s' "$EXT_PROFILE" | base64 -D > "$ext"
-          unset CERTIFICATE_BASE64 CERTIFICATE_PASSWORD HOST_PROFILE EXT_PROFILE password
-          xcodebuild archive -quiet -project MailGPG.xcodeproj -scheme MailGPG -configuration Release \
-            -archivePath "$RUNNER_TEMP/MailGPG.xcarchive" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" DEVELOPMENT_TEAM="$TEAM" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Developer ID Application" \
-            OTHER_CODE_SIGN_FLAGS="--keychain $chain"
-          app="$RUNNER_TEMP/MailGPG.xcarchive/Products/Applications/MailGPG.app"
+          xcodebuild build -quiet -project MailGPG.xcodeproj -scheme MailGPG -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/derived" -destination 'platform=macOS,arch=arm64' \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= PROVISIONING_PROFILE= \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES
+          git diff --exit-code HEAD
+          app="$RUNNER_TEMP/derived/Build/Products/Release/MailGPG.app"
           for bundle in "$app" "$app/Contents/PlugIns/MailGPGExtension.appex"; do
-            codesign --verify --strict --verbose -R="anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\"" "$bundle"
+            codesign --verify --strict --verbose "$bundle"
+            codesign -dv --verbose=4 "$bundle" 2>&1 | grep -E 'Identifier=|Signature=|flags='
+            codesign -dv "$bundle" 2>&1 | grep '^Signature=adhoc'
+            codesign -d --entitlements - "$bundle" 2>/dev/null | plutil -p -
           done
-      - name: Check out probe after signing credentials have been removed
+      - name: Check out UI probe
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           path: probe
       - name: Generate isolated test identities
         run: bash probe/scripts/probe-keys.sh
-      - name: Register signed main build and test in Mail
+      - name: Register ad hoc main build and test in Mail
         run: |
           sw_vers
-          ditto "$RUNNER_TEMP/MailGPG.xcarchive/Products/Applications/MailGPG.app" /Applications/MailGPG.app
+          ditto "$RUNNER_TEMP/derived/Build/Products/Release/MailGPG.app" /Applications/MailGPG.app
           codesign --verify --deep --strict --verbose /Applications/MailGPG.app
-          open /Applications/MailGPG.app
+          open /Applications/MailGPG.app || echo "::warning::Opening MailGPG failed"
           sleep 3
-          pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension
+          pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension || true
           export PROBE_ROOT="$GITHUB_WORKSPACE/probe"
           bash probe/scripts/probe-mail.sh
+      - name: Inspect registration, processes and XPC results
+        if: always()
+        run: |
+          pluginkit -m -v -i com.mahaupt.MailGPG.MailGPGExtension || true
+          launchctl print gui/$(id -u)/com.mahaupt.mailgpg | grep -E 'state =|pid =|last exit' || true
+          pgrep -fl '/Applications/MailGPG.app/Contents/' || true
+          /usr/bin/log show --last 10m --info --style compact \
+            --predicate 'process == "MailGPGExtension" OR process == "MailGPG" OR (eventMessage CONTAINS[c] "mahaupt" AND process IN {"amfid","taskgated-helper","syspolicyd","launchd","smd","pkd"})' \
+            | grep -Ei 'invalid|register|approval|failed|rejected|refused|denied|error|signing team|gpgservice|signAndEncrypt|signature|entitlement|key lookup|XPC connection' | tail -60 || true

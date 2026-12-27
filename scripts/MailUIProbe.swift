@@ -233,6 +233,7 @@ for option in toggles {
     report("PROBE available", read(option,"AXEnabled") as? Bool ?? false)
     if read(option,"AXValue") as? Int == 0 && read(option,"AXEnabled") as? Bool == true { press(option) }
 }
+fflush(stdout)
 guard toggles.count == 2, toggles.allSatisfy({ read($0,"AXValue") as? Int == 1 }) else { exit(1) }
 func draftCommand(_ mode: String) {
     let process = Process()

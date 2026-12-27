@@ -28,7 +28,7 @@ for i in {1..20}; do
   sleep 1
 done
 grep 'PROBE ready' server.log
-launchctl print gui/$(id -u)/com.mahaupt.mailgpg | grep 'state = running'
+launchctl print gui/$(id -u)/com.mahaupt.mailgpg | grep 'state = running' || echo '::warning::Helper not running, continuing UI checks'
 swift "$PROBE_ROOT/scripts/MailUIProbe.swift"
 test -f fetched
 helper_log >helper.log

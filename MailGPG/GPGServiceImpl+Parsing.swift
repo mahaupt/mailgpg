@@ -286,6 +286,22 @@ extension GPGServiceImpl {
         return .signatureInvalid(reason: "No valid signature found")
     }
 
+    /// SIG_CREATED D <public-key algorithm> <hash algorithm> <class> <time> <fingerprint>
+    func signatureAlgorithm(status: String) -> String? {
+        let records = status.components(separatedBy: "\n").map { statusFields(of: $0) }
+            .filter { $0.first == "SIG_CREATED" }
+        guard records.count == 1, let fields = records.first,
+              fields.count >= 7, fields[1] == "D" else { return nil }
+        switch fields[3] {
+        case "2": return "pgp-sha1"
+        case "8": return "pgp-sha256"
+        case "9": return "pgp-sha384"
+        case "10": return "pgp-sha512"
+        case "11": return "pgp-sha224"
+        default: return nil
+        }
+    }
+
     private func statusFields(of line: String) -> [Substring] {
         let prefix = "[GNUPG:] "
         guard line.hasPrefix(prefix) else { return [] }
@@ -307,7 +323,7 @@ extension GPGServiceImpl {
         // Never fall back to the display UID from GOODSIG if this lookup fails.
         func identities(for fingerprint: String) -> [String: TrustLevel] {
             guard let fp = try? validatedKeyIdentifier(fingerprint, fieldName: "fingerprint", allowShort: false),
-                  let (out, _, code) = try? gpg(["--list-keys", "--with-colons",
+                  let (out, _, code) = try? gpg(Self.localVerificationOptions + ["--list-keys", "--with-colons",
                                                  "--fixed-list-mode", fp]),
                   code == 0, let listing = String(data: out, encoding: .utf8) else { return [:] }
             let keys = parseColonOutput(listing, wantSecretKeys: false)

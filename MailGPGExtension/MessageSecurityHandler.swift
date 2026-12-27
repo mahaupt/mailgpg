@@ -15,6 +15,17 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     /// by exact message content so attacker-controlled headers cannot alias it.
     private var encodeCache: [String: MEMessageEncodingResult] = [:]
     private let decodeCache = DecodeCache<MEDecodedMessage>()
+    // MailKit may persist context. Keep the original bytes only in memory,
+    // bound to their digest, and never put message bodies into the context.
+    private struct MissingSignature: Codable {
+        let digest: String
+        let keyID: String
+    }
+    private enum SignatureReview {
+        case pending(Data, keyID: String)
+        case checked(SecurityStatus)
+    }
+    private nonisolated static let reviews = DecodeCache<SignatureReview>()
     private let cacheLock = NSLock()
 
     private nonisolated static func contentKey(_ data: Data) -> String {
@@ -38,6 +49,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         cacheLock.lock()
         encodeCache.removeAll()
         decodeCache.removeAll()
+        Self.reviews.removeAll()
         cacheLock.unlock()
     }
 
@@ -51,20 +63,20 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         shouldSign: Bool,
         shouldEncrypt: Bool,
         signerFingerprint: String?,
-        recipientFingerprints: [String]
+        recipients: EncryptionRecipients
     ) -> String {
         let contentHash = SHA256.hash(data: messageData)
             .map { String(format: "%02x", $0) }
             .joined()
         let signer = signerFingerprint?.uppercased() ?? ""
-        let recipients = recipientFingerprints.map { $0.uppercased() }.sorted()
         let components = [
             messageUUID,
             contentHash,
             String(shouldSign),
             String(shouldEncrypt),
             signer,
-            recipients.map { "\($0.utf8.count):\($0)" }.joined()
+            recipients.visible.joined(separator: ","),
+            recipients.hidden.joined(separator: ",")
         ]
         let keyMaterial = Data(components.map { "\($0.utf8.count):\($0)" }.joined().utf8)
         return SHA256.hash(data: keyMaterial).map { String(format: "%02x", $0) }.joined()
@@ -168,8 +180,8 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
         let senderEmail = message.fromAddress.bareAddress
         let state = sessionState(for: message)
-        let allRecipients = message.toAddresses + message.ccAddresses + message.bccAddresses
-        let addresses = Set(allRecipients.map(\.bareAddress))
+        let visibleAddresses = Set((message.toAddresses + message.ccAddresses).map(\.bareAddress))
+        let addresses = visibleAddresses.union(message.bccAddresses.map(\.bareAddress))
         var recipients: [String: String] = [:]
         if shouldEncrypt {
             // Exclude stale entries for recipients removed from To, Cc or Bcc.
@@ -181,8 +193,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             let missingEmails = addresses.filter {
                 recipients[$0] == nil && state?.recipientKeyStatus[$0] != .loading
             }
-            let loadingEmails = allRecipients
-                .map { $0.bareAddress }
+            let loadingEmails = addresses
                 .filter { state?.recipientKeyStatus[$0] == .loading }
 
             if !missingEmails.isEmpty {
@@ -231,11 +242,8 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                         "No unique private key for \(senderEmail). Check Manage Keys → My Keys and select a matching key for this address.")
                 }
 
-                // Keep the sent copy readable, even for encrypt-only sends.
-                var encryptFingerprints = Array(recipients.values)
-                if shouldEncrypt, !encryptFingerprints.contains(signerKey.fingerprint) {
-                    encryptFingerprints.append(signerKey.fingerprint)
-                }
+                let keys = EncryptionRecipients(keys: recipients, visibleAddresses: visibleAddresses,
+                                               sender: signerKey.fingerprint)
 
                 // Compose annotations may predate a pin change in another window.
                 if shouldEncrypt {
@@ -248,7 +256,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                         shouldSign: shouldSign,
                         shouldEncrypt: shouldEncrypt,
                         signerFingerprint: signerKey.fingerprint,
-                        recipientFingerprints: encryptFingerprints)
+                        recipients: keys)
                 }
                 if let cached = self.cachedEncodeResult(for: encodeCacheKey) {
                     log.info("encode: matching cache hit (\(body.count) bytes)")
@@ -260,11 +268,11 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                     log.info("encode: signing with selected sender key")
 
                     if shouldEncrypt {
-                        log.info("encode: sign+encrypt to \(encryptFingerprints.count) recipient(s)")
+                        log.info("encode: sign+encrypt to \(keys.visible.count + keys.hidden.count) recipient(s)")
                         encodedData = MEEncodedOutgoingMessage(
                             rawData: try await GPGService.shared.signAndEncrypt(
                                 data: body, signerKeyID: signerKey.fingerprint,
-                                recipientFingerprints: encryptFingerprints),
+                                recipients: keys),
                             isSigned: true, isEncrypted: true)
                         log.info("encode: sign+encrypt succeeded")
                     } else {
@@ -275,10 +283,10 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                         log.info("encode: sign succeeded")
                     }
                 } else {
-                    log.info("encode: encrypt-only to \(encryptFingerprints.count) recipient(s)")
+                    log.info("encode: encrypt-only to \(keys.visible.count + keys.hidden.count) recipient(s)")
                     encodedData = MEEncodedOutgoingMessage(
                         rawData: try await GPGService.shared.encrypt(
-                            data: body, recipientFingerprints: encryptFingerprints),
+                            data: body, recipients: keys),
                         isSigned: false, isEncrypted: true)
                     log.info("encode: encrypt succeeded")
                 }
@@ -435,7 +443,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 status = .signatureInvalid(reason: error.localizedDescription)
             }
             // Keep the detached signature out of Mail's attachment index (#20).
-            finish(Self.makeDecodedMessage(data: message.displayData, status: status))
+            finish(Self.makeDecodedMessage(data: message.displayData, status: status, original: data))
         }
     }
 
@@ -460,7 +468,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
                 } else {
                     banner = nil
                 }
-                finish(Self.makeDecodedMessage(data: plaintext, status: status, wasEncrypted: true, banner: banner))
+                finish(Self.makeDecodedMessage(data: plaintext, status: status, original: data, wasEncrypted: true, banner: banner))
             } catch {
                 DecryptionDiagnostics.record(GPGXPCError(nsError: error) ?? .gpgFailed)
                 Self.logNSError(error as NSError, prefix: "decodedMessage: decrypt error")
@@ -472,7 +480,10 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     /// - Parameter wasEncrypted: `true` when returning decrypted plaintext,
     ///   so `MEMessageSecurityInformation.isEncrypted` is set correctly even
     ///   when the status isn't `.encrypted` (e.g. `.signed` after decrypt).
-    static nonisolated func makeDecodedMessage(data: Data, status: SecurityStatus, wasEncrypted: Bool = false, banner: MEDecodedMessageBanner? = nil) -> MEDecodedMessage? {
+    static nonisolated func makeDecodedMessage(
+        data: Data, status: SecurityStatus, original: Data? = nil,
+        wasEncrypted: Bool = false, banner: MEDecodedMessageBanner? = nil
+    ) -> MEDecodedMessage? {
         let meSigners: [MEMessageSigner] = {
             switch status {
             case .signed(let signers), .encrypted(let signers):
@@ -495,6 +506,16 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             encryptionError: { if case .decryptionFailed(let r) = status { return NSError(domain: "MailGPG", code: 2, userInfo: [NSLocalizedDescriptionKey: r]) }; return nil }()
         )
 
+        if case .keyNotFound(let keyID) = status, let original {
+            let digest = contentKey(original)
+            reviews.store(.pending(original, keyID: keyID), for: digest)
+            let context = try? JSONEncoder().encode(MissingSignature(digest: digest, keyID: keyID))
+            let title = [banner?.title, "Open signature details to check the signing key."]
+                .compactMap { $0 }.joined(separator: " — ")
+            let details = MEDecodedMessageBanner(title: title, primaryActionTitle: "Signature Details",
+                                                 dismissable: false)
+            return MEDecodedMessage(data: data, securityInformation: securityInfo, context: context, banner: details)
+        }
         let context = try? JSONEncoder().encode(status)
         if let banner {
             return MEDecodedMessage(data: data, securityInformation: securityInfo, context: context, banner: banner)
@@ -520,6 +541,25 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
     }
 
     func extensionViewController(messageContext context: Data) -> MEExtensionViewController? {
+        if let missing = try? JSONDecoder().decode(MissingSignature.self, from: context) {
+            let digest = missing.digest
+            let status = SecurityStatus.keyNotFound(keyID: missing.keyID)
+            switch Self.reviews.value(for: digest) {
+            case .checked(let result):
+                return SecurityDetailViewController(status: result)
+            case .pending(let data, let id) where id == missing.keyID:
+                return SecurityDetailViewController(status: status) {
+                    let result = try await GPGService.shared.fetchAndVerify(data: data, keyID: id)
+                    // A newly imported key may also verify other cached messages.
+                    self.decodeCache.removeAll()
+                    if case .keyNotFound = result { return result }
+                    Self.reviews.store(.checked(result), for: digest)
+                    return result
+                }
+            default:
+                return SecurityDetailViewController(status: status)
+            }
+        }
         guard let status = try? JSONDecoder().decode(SecurityStatus.self, from: context) else {
             return SecurityDetailViewController(status: .plain)
         }

@@ -179,3 +179,24 @@ struct RecipientPins {
         values[email] = fingerprint.uppercased()
     }
 }
+
+/// Only keys used exclusively by blind recipients need anonymous key packets.
+/// The sender must always be able to open the sent copy.
+nonisolated struct EncryptionRecipients {
+    let visible: [String]
+    let hidden: [String]
+
+    init(keys: [String: String], visibleAddresses: Set<String>, sender: String) {
+        var publicKeys: Set<String> = [sender.uppercased()]
+        var blindKeys = Set<String>()
+        for (address, fingerprint) in keys {
+            if visibleAddresses.contains(address) {
+                publicKeys.insert(fingerprint.uppercased())
+            } else {
+                blindKeys.insert(fingerprint.uppercased())
+            }
+        }
+        visible = publicKeys.sorted()
+        hidden = blindKeys.subtracting(publicKeys).sorted()
+    }
+}

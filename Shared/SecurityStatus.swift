@@ -28,7 +28,7 @@ enum SecurityStatus: Equatable, Codable {
     case signatureInvalid(reason: String)
     /// The message was encrypted but we could not decrypt it.
     case decryptionFailed(reason: String)
-    /// Signed or encrypted with a key we don't have locally and couldn't fetch.
+    /// The signing key is missing locally. No network request is implied.
     case keyNotFound(keyID: String)
     /// No PGP content detected.
     case plain

@@ -10,7 +10,10 @@ class SecurityDetailViewController: MEExtensionViewController {
 
     private let status: SecurityStatus
 
-    init(status: SecurityStatus) {
+    private let retry: (() async throws -> SecurityStatus)?
+
+    init(status: SecurityStatus, retry: (() async throws -> SecurityStatus)? = nil) {
+        self.retry = retry
         self.status = status
         super.init(nibName: nil, bundle: nil)
     }
@@ -22,7 +25,7 @@ class SecurityDetailViewController: MEExtensionViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let detail = NSHostingController(rootView: SecurityDetailView(status: status))
+        let detail = NSHostingController(rootView: SecurityDetailView(status: status, retry: retry))
         // Let SwiftUI's layout drive the popover size automatically
         detail.sizingOptions = .preferredContentSize
 

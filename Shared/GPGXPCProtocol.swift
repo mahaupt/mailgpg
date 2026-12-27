@@ -54,6 +54,7 @@ import Foundation
     func encrypt(
         data: Data,
         recipientFingerprints: [String],
+        hiddenFingerprints: [String],
         reply: @escaping (Data?, Error?) -> Void
     )
 
@@ -62,6 +63,7 @@ import Foundation
         data: Data,
         signerKeyID: String,
         recipientFingerprints: [String],
+        hiddenFingerprints: [String],
         reply: @escaping (Data?, Error?) -> Void
     )
 
@@ -82,6 +84,9 @@ import Foundation
         signature: Data,
         reply: @escaping (_ statusJSON: Data?, Error?) -> Void
     )
+
+    /// Explicit user action only. Look up the signing key by ID and recheck the original.
+    func fetchAndVerify(data: Data, keyID: String, reply: @escaping (Data?, Error?) -> Void)
 
     // MARK: - Key management
 

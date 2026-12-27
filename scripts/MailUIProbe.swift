@@ -47,68 +47,43 @@ let result = AXUIElementPerformAction(window, "AXRaise" as CFString)
 report("Raise Mail window", result.rawValue)
 guard result == .success, !children.isEmpty else { exit(1) }
 
-// Search only for synthetic markers. Do not log message contents.
-let subject = "MailProbeSubject7823"
-let body = "MailProbeBody6439"
-let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("probe.eml")
-let message = [
-    "From: alice@example.invalid", "To: bob@example.invalid", "Subject: \(subject)",
-    "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "", body, ""
-].joined(separator: "\r\n")
-try message.write(to: fixture, atomically: true, encoding: .utf8)
-let reader = Process()
-reader.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-reader.arguments = ["-b", "com.apple.mail", fixture.path]
-try reader.run()
-reader.waitUntilExit()
-report("Open fixture exit", reader.terminationStatus)
-
-func inspect(_ element: AXUIElement, depth: Int, markers: inout Set<String>, budget: inout Int) {
-    guard depth < 24, budget > 0 else { return }
-    budget -= 1
-    for name in ["AXTitle", "AXValue", "AXDescription"] {
-        var value: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success,
-           let text = value as? String {
-            for marker in [subject, body] where text.contains(marker) { markers.insert(marker) }
-        }
-    }
+typealias UI = AXUIElement
+func read(_ item: UI, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
-    if AXUIElementCopyAttributeValue(element, "AXChildren" as CFString, &value) == .success,
-       let items = value as? [AXUIElement] {
-        for item in items { inspect(item, depth: depth + 1, markers: &markers, budget: &budget) }
+    AXUIElementCopyAttributeValue(item, key as CFString, &value)
+    return value
+}
+func string(_ item: UI, _ key: String) -> String {
+    read(item, key) as? String ?? ""
+}
+func role(_ item: UI) -> String { string(item, "AXRole") }
+func elements(_ item: UI, depth: Int = 0) -> [UI] {
+    guard depth < 18 else { return [] }
+    let items = read(item, "AXChildren") as? [UI] ?? []
+    return [item] + items.flatMap { elements($0, depth: depth + 1) }
+}
+func controls() -> [UI] {
+    (read(app, "AXWindows") as? [UI] ?? []).flatMap { elements($0) }
+}
+func dumpUI() {
+    for el in controls() where ["AXSheet","AXTextField","AXStaticText","AXButton","AXRadioButton","AXPopUpButton","AXCheckBox"].contains(role(el)) {
+        let label = ["AXTitle","AXDescription","AXPlaceholderValue","AXSubrole"].map { string(el,$0) }.joined(separator:"|")
+        report(role(el), label + (role(el) == "AXStaticText" ? string(el,"AXValue") : ""))
     }
 }
-
-var markers = Set<String>()
-for _ in 0..<10 {
+func press(_ el: UI) {
+    report("Press " + string(el,"AXTitle"), AXUIElementPerformAction(el, "AXPress" as CFString).rawValue)
     Thread.sleep(forTimeInterval: 1)
-    var budget = 500
-    let current = attribute(app, "AXWindows") as? [AXUIElement] ?? []
-    for item in current { inspect(item, depth: 0, markers: &markers, budget: &budget) }
-    if markers.count == 2 { break }
 }
-report("Fixture subject visible", markers.contains(subject))
-report("Fixture body visible", markers.contains(body))
-if markers.count != 2 { print("::warning::Mail did not expose both fixture markers") }
-
-func describeControls(_ node: AXUIElement, depth: Int) {
-    guard depth < 10 else { return }
-    func read(_ name: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        AXUIElementCopyAttributeValue(node, name as CFString, &value)
-        return value
+func click(_ title: String) {
+    guard let button = controls().first(where: { role($0) == "AXButton" && string($0,"AXTitle") == title }) else {
+        dumpUI()
+        exit(1)
     }
-    let role = read("AXRole") as? String ?? "?"
-    if ["AXWindow", "AXSheet", "AXButton", "AXRadioButton"].contains(role) {
-        report(role, read("AXTitle") as? String ?? "-")
-    }
-    for child in read("AXChildren") as? [AXUIElement] ?? [] {
-        describeControls(child, depth: depth + 1)
-    }
+    press(button)
 }
-if markers.count != 2 {
-    for item in attribute(app, "AXWindows") as? [AXUIElement] ?? [] {
-        describeControls(item, depth: 0)
-    }
-}
+let radios = controls().filter { role($0) == "AXRadioButton" }
+guard radios.count == 6, let other = radios.last else { dumpUI(); exit(1) }
+press(other)
+click("Continue")
+dumpUI()

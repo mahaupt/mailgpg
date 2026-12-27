@@ -89,8 +89,11 @@ press(other)
 click("Continue")
 func fill(_ label: String, _ value: String) {
     guard let field = controls().first(where: {
-        role($0) == "AXTextField" && string($0,"AXDescription") == label
+        role($0) == "AXTextField" && (string($0,"AXDescription") == label || string($0,"AXTitle") == label)
     }) else { dumpUI(); exit(1) }
+    fillField(field,label,value)
+}
+func fillField(_ field: UI, _ label: String, _ value: String) {
     report("Focus " + label, AXUIElementSetAttributeValue(field,"AXFocused" as CFString,kCFBooleanTrue).rawValue)
     Thread.sleep(forTimeInterval: 0.3)
     guard read(field,"AXFocused") as? Bool == true, mail.isActive else { exit(1) }
@@ -114,16 +117,21 @@ fill("Email Address:", "alice@probe.test")
 fill("Password:", "probe-only")
 click("Sign In")
 for _ in 0..<12 {
-    if has("Incoming Mail Server:") { break }
+    if has("User Name:") { break }
     Thread.sleep(forTimeInterval: 1)
 }
 dumpUI()
-if has("Incoming Mail Server:") {
+if has("User Name:") {
     fill("User Name:", "alice")
-    fill("Incoming Mail Server:", "127.0.0.1")
-    fill("Outgoing Mail Server:", "127.0.0.1")
+    fill("Password:", "probe-only")
+    let servers = controls().filter { role($0) == "AXTextField" && string($0,"AXPlaceholderValue") == "mail.example.com" }
+    guard servers.count == 2 else { exit(1) }
+    for server in servers { fillField(server,"Server","127.0.0.1") }
     click("Sign In")
-    Thread.sleep(forTimeInterval: 6)
+    for _ in 0..<18 {
+        if has("Done") { break }
+        Thread.sleep(forTimeInterval: 1)
+    }
     dumpUI()
     if has("Done") { click("Done") }
     Thread.sleep(forTimeInterval: 6)

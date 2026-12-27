@@ -29,11 +29,15 @@ enum GPGXPCError: Int, Error {
     case agentUnavailable = 8
     case incompleteMessage = 9
     case integrityFailure = 10
+    case timedOut = 11
+    case outputTooLarge = 12
 
     /// Only fixed text is suitable for the diagnostics panel. Never include
     /// GPG stderr, key IDs, sender addresses or message headers.
     var decryptionAdvice: String {
         switch self {
+        case .timedOut: return "GPG timed out. Check for a passphrase prompt and retry."
+        case .outputTooLarge: return "Decrypted message exceeds the size limit. Ask for smaller attachments."
         case .missingSecretKey: return "No matching private key. Check your private keys in GPG."
         case .promptCancelled: return "Passphrase entry cancelled. Reopen the message to retry."
         case .agentUnavailable: return "GPG agent unavailable. Check the agent and retry."

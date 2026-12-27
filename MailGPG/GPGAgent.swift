@@ -144,10 +144,6 @@ struct GPGAgent {
         var env = ProcessInfo.processInfo.environment
         env.removeValue(forKey: "DYLD_INSERT_LIBRARIES")
         p.environment = env
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError  = FileHandle.nullDevice
-        try? p.run()
-        p.waitUntilExit()
-        return p.terminationStatus == 0
+        return (try? GPGProcess.run(p, timeout: 5))?.exitCode == 0
     }
 }

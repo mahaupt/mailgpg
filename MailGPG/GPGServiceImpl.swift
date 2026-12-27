@@ -16,7 +16,10 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// instead of the user's default `~/.gnupg`. Intended for testing only.
     let gnupgHome: String?
 
-    init(gnupgHome: String? = nil) {
+    private let maxDecryptedBytes: Int
+
+    init(gnupgHome: String? = nil, maxDecryptedBytes: Int = 256 * 1024 * 1024) {
+        self.maxDecryptedBytes = maxDecryptedBytes
         self.gnupgHome = gnupgHome
         super.init()
     }
@@ -73,48 +76,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         if let home = gnupgHome { env["GNUPGHOME"] = home }
         process.environment = env
 
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError  = errPipe
-
-        if let input {
-            let inPipe = Pipe()
-            process.standardInput = inPipe
-            try process.run()
-            // Write stdin on a background thread to avoid deadlock: if the input
-            // is larger than the pipe buffer (~64 KB), the write blocks until GPG
-            // consumes some data. GPG in turn may block writing to stdout/stderr
-            // once *their* pipe buffers fill. Reading stdout/stderr below on this
-            // thread breaks the cycle.
-            DispatchQueue.global(qos: .userInitiated).async {
-                inPipe.fileHandleForWriting.write(input)
-                inPipe.fileHandleForWriting.closeFile()   // signal EOF to GPG
-            }
-        } else {
-            try process.run()
-        }
-
-        // Read stdout and stderr concurrently BEFORE waitUntilExit to prevent
-        // deadlock. Both pipes have ~64 KB buffers; if either fills, GPG blocks.
-        // Reading them sequentially can still deadlock when GPG writes to the
-        // pipe we're not currently draining. Reading in parallel avoids this.
-        var stdout  = Data()
-        var errData = Data()
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            stdout = outPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
-        group.wait()
-        process.waitUntilExit()
-        return (stdout, String(data: errData, encoding: .utf8) ?? "", process.terminationStatus)
+        return try GPGProcess.run(process, input: input ?? Data(),
+                                  timeout: GPGProcess.timeout(for: args),
+                                  maxOutput: args.contains("--decrypt") ? maxDecryptedBytes : .max)
     }
 
     /// Runs GPG with machine-readable status output redirected to a private file.
@@ -409,7 +373,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             let status = enrichWithTrust(parsedStatus)
             reply(try xpcEncode(status), nil)
         } catch {
-            reply(nil, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))
+            reply(nil, GPGXPCError.make(GPGXPCError(nsError: error) ?? .gpgFailed, message: error.localizedDescription))
         }
     }
 
